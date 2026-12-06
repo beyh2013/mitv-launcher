@@ -1,0 +1,20 @@
+# 构建产物（由 build.py 生成）
+build/
+*.apk
+*.apk.idsig
+*.dex
+*.class
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+
+# IDE / 编辑器
+.idea/
+.vscode/
+*.iml
+.DS_Store
+
+# 临时文件
+*.tmp
+*.log
