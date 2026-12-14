@@ -37,6 +37,15 @@ import android.graphics.Canvas;
 import android.graphics.Bitmap.Config;
 import java.util.Locale;
 import android.media.MediaMetadataRetriever;
+import android.media.MediaExtractor;
+import android.media.MediaCodec;
+import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
+import android.media.MediaFormat;
+import android.media.Image;
+import android.media.ImageReader;
+import android.graphics.ImageFormat;
+import java.nio.ByteBuffer;
 import java.io.InputStream;
 import android.graphics.Rect;
 import android.graphics.BitmapFactory;
@@ -161,6 +170,7 @@ public class MainActivity extends Activity
     private String videoSource;
     private VideoView videoWallpaper;
     private ImageView wallpaperView;
+    private ImageView videoCoverView;
     private FrameLayout wpCacheBtn;
     private boolean wpCacheFocus;
     private boolean wpFolderMode;
@@ -646,6 +656,10 @@ public class MainActivity extends Activity
         contentView.addView((View)this.wallpaperView, (ViewGroup.LayoutParams)new FrameLayout.LayoutParams(-1, -1));
         (this.videoWallpaper = new VideoView((Context)this)).setVisibility(8);
         contentView.addView((View)this.videoWallpaper, (ViewGroup.LayoutParams)new FrameLayout.LayoutParams(-1, -1));
+        // 封面图层盖在视频之上：视频就绪前显示海报帧，避免黑屏；视频出画后隐藏
+        (this.videoCoverView = new ImageView((Context)this)).setScaleType(ImageView.ScaleType.CENTER_CROP);
+        this.videoCoverView.setVisibility(8);
+        contentView.addView((View)this.videoCoverView, (ViewGroup.LayoutParams)new FrameLayout.LayoutParams(-1, -1));
         final LinearLayout linearLayout = new LinearLayout((Context)this);
         linearLayout.setOrientation(1);
         linearLayout.setPadding(0, this.p(32), this.p(48), 0);
@@ -1142,22 +1156,220 @@ public class MainActivity extends Activity
         this.buildAppCfgList();
     }
     
+    // 用 MediaCodec 硬解码首帧，拿到视频原始分辨率（MediaMetadataRetriever 在部分电视只返回缩略帧）
+    private Bitmap extractHdMovieFrame(final WpItem wpItem, final int targetW, final int targetH) {
+        if (wpItem == null || wpItem.file == null) {
+            return null;
+        }
+        MediaExtractor extractor = null;
+        MediaCodec codec = null;
+        ImageReader reader = null;
+        try {
+            extractor = new MediaExtractor();
+            extractor.setDataSource(wpItem.file.getAbsolutePath());
+            int track = -1;
+            MediaFormat fmt = null;
+            for (int i = 0; i < extractor.getTrackCount(); ++i) {
+                final MediaFormat f = extractor.getTrackFormat(i);
+                final String mime = f.getString(MediaFormat.KEY_MIME);
+                if (mime != null && mime.startsWith("video/")) {
+                    track = i;
+                    fmt = f;
+                    break;
+                }
+            }
+            if (fmt == null || track < 0) {
+                return null;
+            }
+            final int srcWidth = fmt.getInteger(MediaFormat.KEY_WIDTH);
+            final int srcHeight = fmt.getInteger(MediaFormat.KEY_HEIGHT);
+            if (srcWidth <= 0 || srcHeight <= 0) {
+                return null;
+            }
+            // 目标尺寸传 0 表示使用视频原始分辨率（4K 视频即 3840x2160，不缩放）
+            final int outW = (targetW > 0 && targetH > 0) ? targetW : srcWidth;
+            final int outH = (targetW > 0 && targetH > 0) ? targetH : srcHeight;
+            extractor.selectTrack(track);
+            reader = ImageReader.newInstance(srcWidth, srcHeight, 35, 2);
+            final String mime = fmt.getString(MediaFormat.KEY_MIME);
+            // 优先选软件解码器：硬解通常已被正在播放的动态壁纸占用，第二个实例会 start failed
+            String swName = null;
+            try {
+                final MediaCodecInfo[] infos = new MediaCodecList(0).getCodecInfos();
+                for (final MediaCodecInfo ci : infos) {
+                    if (ci.isEncoder()) continue;
+                    final String n = ci.getName();
+                    if (n.contains("google") || n.contains("software")) {
+                        final String[] types = ci.getSupportedTypes();
+                        if (types != null) {
+                            for (final String t : types) {
+                                if (t.equalsIgnoreCase(mime)) { swName = n; break; }
+                            }
+                        }
+                    }
+                    if (swName != null) break;
+                }
+            }
+            catch (final Exception ignored) {}
+            codec = swName != null ? MediaCodec.createByCodecName(swName) : MediaCodec.createDecoderByType(mime);
+            codec.configure(fmt, reader.getSurface(), null, 0);
+            codec.start();
+            final MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            final ByteBuffer[] inputs = codec.getInputBuffers();
+            boolean inputDone = false;
+            Bitmap out = null;
+            final long deadline = System.nanoTime() + 5000000000L;
+            while (System.nanoTime() < deadline && out == null) {
+                if (!inputDone) {
+                    final int inIndex = codec.dequeueInputBuffer(100000L);
+                    if (inIndex >= 0) {
+                        inputs[inIndex].clear();
+                        final int size = extractor.readSampleData(inputs[inIndex], 0);
+                        if (size < 0) {
+                            codec.queueInputBuffer(inIndex, 0, 0, 0L, 4);
+                            inputDone = true;
+                        }
+                        else {
+                            codec.queueInputBuffer(inIndex, 0, size, extractor.getSampleTime(), 0);
+                            extractor.advance();
+                        }
+                    }
+                }
+                final int outIndex = codec.dequeueOutputBuffer(info, 100000L);
+                if (outIndex >= 0) {
+                    codec.releaseOutputBuffer(outIndex, true);
+                    final Image image = reader.acquireLatestImage();
+                    if (image != null) {
+                        try {
+                            out = this.yuv420ToBitmap(image, outW, outH);
+                        }
+                        finally {
+                            image.close();
+                        }
+                    }
+                }
+            }
+            if (out == null) {
+                return null;
+            }
+            android.util.Log.d("QingLauncher", "hdFrame " + srcWidth + "x" + srcHeight + " -> " + outW + "x" + outH);
+            if (out.getWidth() == outW && out.getHeight() == outH) {
+                return out;
+            }
+            final Bitmap scaled = Bitmap.createScaledBitmap(out, outW, outH, true);
+            if (scaled != out) {
+                out.recycle();
+            }
+            return scaled;
+        }
+        catch (final Throwable ex) {
+            android.util.Log.w("QingLauncher", "hdFrame failed: " + ex);
+            return null;
+        }
+        finally {
+            if (codec != null) {
+                try { codec.stop(); } catch (final Exception ex) {}
+                try { codec.release(); } catch (final Exception ex) {}
+            }
+            if (reader != null) {
+                try { reader.close(); } catch (final Exception ex) {}
+            }
+            if (extractor != null) {
+                try { extractor.release(); } catch (final Exception ex) {}
+            }
+        }
+    }
+    
+    private Bitmap yuv420ToBitmap(final Image image, final int outW, final int outH) {
+        final Image.Plane[] planes = image.getPlanes();
+        if (planes == null || planes.length < 3) {
+            return null;
+        }
+        final int w = image.getWidth();
+        final int h = image.getHeight();
+        final Image.Plane yPlane = planes[0];
+        final Image.Plane uPlane = planes[1];
+        final Image.Plane vPlane = planes[2];
+        final ByteBuffer yBuf = yPlane.getBuffer();
+        final ByteBuffer uBuf = uPlane.getBuffer();
+        final ByteBuffer vBuf = vPlane.getBuffer();
+        final int yRow = yPlane.getRowStride();
+        final int uRow = uPlane.getRowStride();
+        final int vRow = vPlane.getRowStride();
+        final int uPix = uPlane.getPixelStride();
+        final int vPix = vPlane.getPixelStride();
+        final int[] argb = new int[outW * outH];
+        for (int j = 0; j < outH; ++j) {
+            final int srcY = j * h / outH;
+            final int yOff = srcY * yRow;
+            final int uvOff = (srcY / 2) * uRow;
+            for (int i = 0; i < outW; ++i) {
+                final int srcX = i * w / outW;
+                final int yy = (yBuf.get(yOff + srcX) & 0xFF) - 16;
+                final int u = (uBuf.get(uvOff + (srcX / 2) * uPix) & 0xFF) - 128;
+                final int v = (vBuf.get(uvOff + (srcX / 2) * vPix) & 0xFF) - 128;
+                int r = (298 * yy + 409 * v + 128) >> 8;
+                int g = (298 * yy - 100 * u - 208 * v + 128) >> 8;
+                int b = (298 * yy + 516 * u + 128) >> 8;
+                if (r < 0) r = 0; else if (r > 255) r = 255;
+                if (g < 0) g = 0; else if (g > 255) g = 255;
+                if (b < 0) b = 0; else if (b > 255) b = 255;
+                argb[j * outW + i] = (0xFF000000 | (r << 16) | (g << 8) | b);
+            }
+        }
+        return Bitmap.createBitmap(argb, outW, outH, Bitmap.Config.ARGB_8888);
+    }
+    
     private Bitmap extractMovieFrame(final WpItem wpItem, final int n, final int n2) {
         if (wpItem != null) {
             if (wpItem.file != null) {
                 final MediaMetadataRetriever mediaMetadataRetriever = new MediaMetadataRetriever();
                 try {
                     mediaMetadataRetriever.setDataSource(wpItem.file.getAbsolutePath());
-                    Bitmap bitmap;
-                    if ((bitmap = mediaMetadataRetriever.getFrameAtTime(0L, 2)) == null) {
-                        bitmap = mediaMetadataRetriever.getFrameAtTime(0L);
+                    // 请求原始分辨率帧（API 27+），避免只拿到低清缩略帧；低版本反射失败则忽略
+                    try {
+                        final java.lang.reflect.Method m = MediaMetadataRetriever.class.getMethod("setScaleMode", int.class);
+                        m.invoke(mediaMetadataRetriever, 1);
                     }
-                    if (bitmap == null) {
+                    catch (final Exception ignored) {}
+                    Bitmap best = null;
+                    // 同时尝试 1 秒处与首帧，取分辨率最高的一帧（首帧常偏糊或偏黑）
+                    final long[] times = { 1000000L, 0L };
+                    for (final long t : times) {
+                        Bitmap frame = null;
+                        try {
+                            frame = mediaMetadataRetriever.getFrameAtTime(t, 3);
+                        }
+                        catch (final Exception ignored) {}
+                        if (frame == null) {
+                            try {
+                                frame = mediaMetadataRetriever.getFrameAtTime(t);
+                            }
+                            catch (final Exception ignored) {}
+                        }
+                        if (frame != null) {
+                            if (best == null || frame.getWidth() > best.getWidth()) {
+                                if (best != null) best.recycle();
+                                best = frame;
+                            }
+                            else {
+                                frame.recycle();
+                            }
+                        }
+                        if (best != null && best.getWidth() >= n) {
+                            break;
+                        }
+                    }
+                    if (best == null) {
                         return null;
                     }
-                    final Bitmap scaledBitmap = Bitmap.createScaledBitmap(bitmap, n, n2, true);
-                    if (scaledBitmap != bitmap) {
-                        bitmap.recycle();
+                    android.util.Log.d("QingLauncher", "extractFrame raw=" + best.getWidth() + "x" + best.getHeight() + " -> " + n + "x" + n2);
+                    if (best.getWidth() == n && best.getHeight() == n2) {
+                        return best;
+                    }
+                    final Bitmap scaledBitmap = Bitmap.createScaledBitmap(best, n, n2, true);
+                    if (scaledBitmap != best) {
+                        best.recycle();
                     }
                     return scaledBitmap;
                 }
@@ -1309,6 +1521,15 @@ public class MainActivity extends Activity
                     if (bmp == null) continue;
                     if (gen != movieThumbGen) return;
                     saveMovieThumb(item, bmp);
+                    if (!moviePosterFile(item).exists()) {
+                        Bitmap poster = extractHdMovieFrame(item, 0, 0);
+                        if (poster == null) {
+                            poster = extractMovieFrame(item, 1920, 1080);
+                        }
+                        if (poster != null) {
+                            saveMoviePoster(item, poster);
+                        }
+                    }
                     movieThumbCache.put(item.source, bmp);
                     final Bitmap out = bmp;
                     final int index = idx;
@@ -1606,7 +1827,7 @@ public class MainActivity extends Activity
     }
     
     private File movieThumbFile(final WpItem wpItem) {
-        return new File(this.movieThumbDir(), this.movieThumbKey(wpItem) + ".jpg");
+        return new File(this.movieThumbDir(), "v5_" + this.movieThumbKey(wpItem) + ".jpg");
     }
     
     private String movieThumbKey(final WpItem wpItem) {
@@ -2174,6 +2395,78 @@ public class MainActivity extends Activity
         catch (final Exception ex) {}
     }
     
+    private File moviePosterFile(final WpItem wpItem) {
+        return new File(this.movieThumbDir(), "poster_v6_" + this.movieThumbKey(wpItem) + ".jpg");
+    }
+    
+    private Bitmap loadMoviePoster(final WpItem wpItem) {
+        final File posterFile = this.moviePosterFile(wpItem);
+        if (posterFile.exists()) {
+            return BitmapFactory.decodeFile(posterFile.getAbsolutePath());
+        }
+        return null;
+    }
+    
+    private void saveMoviePoster(final WpItem wpItem, final Bitmap bitmap) {
+        try {
+            final FileOutputStream fileOutputStream = new FileOutputStream(this.moviePosterFile(wpItem));
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 90, (OutputStream)fileOutputStream);
+            fileOutputStream.close();
+        }
+        catch (final Exception ex) {}
+    }
+    
+    // 动态壁纸首帧海报：盖在视频上方，视频真正出画前遮住黑屏
+    private void applyVideoPoster(final String path) {
+        final WpItem movie = this.findMovie(path);
+        if (movie == null || this.videoCoverView == null) {
+            return;
+        }
+        final Bitmap poster = this.loadMoviePoster(movie);
+        if (poster != null) {
+            this.videoCoverView.setImageBitmap(poster);
+            this.videoCoverView.setVisibility(0);
+            return;
+        }
+        final File thumbFile = this.movieThumbFile(movie);
+        if (thumbFile.exists()) {
+            final Bitmap thumb = BitmapFactory.decodeFile(thumbFile.getAbsolutePath());
+            if (thumb != null) {
+                this.videoCoverView.setImageBitmap(thumb);
+                this.videoCoverView.setVisibility(0);
+            }
+        }
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                Bitmap frame = extractHdMovieFrame(movie, 0, 0);
+                if (frame == null) {
+                    frame = extractMovieFrame(movie, 1920, 1080);
+                }
+                if (frame == null) {
+                    return;
+                }
+                final Bitmap posterFrame = frame;
+                saveMoviePoster(movie, posterFrame);
+                handler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (path.equals(videoSource)) {
+                            videoCoverView.setImageBitmap(posterFrame);
+                            videoCoverView.setVisibility(0);
+                        }
+                    }
+                });
+            }
+        }).start();
+    }
+    
+    private void hideVideoCover() {
+        if (this.videoCoverView != null) {
+            this.videoCoverView.setVisibility(8);
+        }
+    }
+    
     private void scanWallpapers() {
         this.staticItems.clear();
         this.movieItems.clear();
@@ -2338,17 +2631,30 @@ public class MainActivity extends Activity
             return;
         }
         final String absolutePath = file.getAbsolutePath();
-        this.videoWallpaper.setVisibility(0);
+        // 先盖上海报帧，遮住视频初始化/恢复期间的黑屏
+        this.applyVideoPoster(absolutePath);
         if (absolutePath.equals(this.videoPreparedSource)) {
+            this.videoWallpaper.setVisibility(0);
             if (!this.videoWallpaper.isPlaying()) {
                 this.videoWallpaper.start();
             }
+            // 已 prepared，封面稍后兜底隐藏（onInfo 通常已触发）
+            this.handler.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    if (absolutePath.equals(videoSource)) {
+                        hideVideoCover();
+                    }
+                }
+            }, 300L);
             return;
         }
         if (absolutePath.equals(this.videoPreparingSource)) {
             return;
         }
         this.videoPreparingSource = absolutePath;
+        // 关键：视频层始终可见，隐藏会导致小米电视上 Surface 无法渲染
+        this.videoWallpaper.setVisibility(0);
         this.videoWallpaper.setVideoURI(Uri.fromFile(file));
         this.videoWallpaper.setOnPreparedListener((MediaPlayer.OnPreparedListener)new MediaPlayer.OnPreparedListener() {
             
@@ -2358,6 +2664,25 @@ public class MainActivity extends Activity
                 mediaPlayer.setLooping(true);
                 mediaPlayer.setVolume(0.0f, 0.0f);
                 videoWallpaper.start();
+                // 兜底：部分设备不回调 RENDERING_START，定时隐藏封面露出真实视频
+                handler.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (absolutePath.equals(videoSource)) {
+                            hideVideoCover();
+                        }
+                    }
+                }, 400L);
+            }
+        });
+        // 视频首帧真正渲染出来时再隐藏封面，做到无缝切换、无黑屏
+        this.videoWallpaper.setOnInfoListener((MediaPlayer.OnInfoListener)new MediaPlayer.OnInfoListener() {
+            
+            public boolean onInfo(final MediaPlayer mediaPlayer, final int n, final int n2) {
+                if (n == 7 && absolutePath.equals(videoSource)) {
+                    hideVideoCover();
+                }
+                return false;
             }
         });
         this.videoWallpaper.setOnErrorListener((MediaPlayer.OnErrorListener)new MediaPlayer.OnErrorListener() {
@@ -2366,6 +2691,7 @@ public class MainActivity extends Activity
                 videoPreparedSource = null;
                 videoPreparingSource = null;
                 videoWallpaper.setVisibility(8);
+                hideVideoCover();
                 videoSource = "";
                 getSharedPreferences("launcher", 0).edit().putString("video_source", "").commit();
                 Toast.makeText((Context)MainActivity.this, (CharSequence)"\u52a8\u6001\u58c1\u7eb8\u64ad\u653e\u5931\u8d25", 0).show();
@@ -2384,6 +2710,7 @@ public class MainActivity extends Activity
         }
         catch (final Exception ex) {}
         this.videoWallpaper.setVisibility(8);
+        this.hideVideoCover();
     }
     
     private void switchSource(final SourceItem sourceItem) {
@@ -2597,6 +2924,9 @@ public class MainActivity extends Activity
             }
             catch (final Exception ex) {}
         }
+        // 回到桌面时强制重新 prepare，确保视频真正恢复播放；期间用封面遮住黑屏
+        this.videoPreparedSource = null;
+        this.videoPreparingSource = null;
     }
     
     public void onRequestPermissionsResult(final int n, final String[] array, final int[] array2) {
