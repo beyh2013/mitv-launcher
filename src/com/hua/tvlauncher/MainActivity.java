@@ -436,10 +436,13 @@ public class MainActivity extends Activity
             this.applyStaticWallpaper(static1);
         }
         final String s2 = sharedPreferences.getString("video_source", "");
-        final WpItem movie = this.findMovie(s2);
-        if (movie != null) {
-            this.videoSource = movie.source;
-            this.startVideoWallpaper(movie.file);
+        // 直接按保存的绝对路径恢复，不依赖 movieItems 是否已扫描完成（开机时 /sdcard 可能晚于应用就绪）
+        if (s2 != null && s2.length() > 0) {
+            final File movieFile = new File(s2);
+            if (movieFile.exists()) {
+                this.videoSource = s2;
+                this.startVideoWallpaper(movieFile);
+            }
         }
     }
     
@@ -2418,7 +2421,17 @@ public class MainActivity extends Activity
     
     // 动态壁纸首帧海报：盖在视频上方，视频真正出画前遮住黑屏
     private void applyVideoPoster(final String path) {
-        final WpItem movie = this.findMovie(path);
+        WpItem movie = this.findMovie(path);
+        // 扫描尚未完成时（如开机瞬间）按路径构造一个临时项，保证仍能读到海报缓存
+        if (movie == null && path != null && path.length() > 0) {
+            final File f = new File(path);
+            if (f.exists()) {
+                movie = new WpItem();
+                movie.file = f;
+                movie.source = path;
+                movie.label = f.getName();
+            }
+        }
         if (movie == null || this.videoCoverView == null) {
             return;
         }
@@ -2436,18 +2449,19 @@ public class MainActivity extends Activity
                 this.videoCoverView.setVisibility(0);
             }
         }
+        final WpItem posterMovie = movie;
         new Thread(new Runnable() {
             @Override
             public void run() {
-                Bitmap frame = extractHdMovieFrame(movie, 0, 0);
+                Bitmap frame = extractHdMovieFrame(posterMovie, 0, 0);
                 if (frame == null) {
-                    frame = extractMovieFrame(movie, 1920, 1080);
+                    frame = extractMovieFrame(posterMovie, 1920, 1080);
                 }
                 if (frame == null) {
                     return;
                 }
                 final Bitmap posterFrame = frame;
-                saveMoviePoster(movie, posterFrame);
+                saveMoviePoster(posterMovie, posterFrame);
                 handler.post(new Runnable() {
                     @Override
                     public void run() {
@@ -2692,9 +2706,8 @@ public class MainActivity extends Activity
                 videoPreparingSource = null;
                 videoWallpaper.setVisibility(8);
                 hideVideoCover();
-                videoSource = "";
-                getSharedPreferences("launcher", 0).edit().putString("video_source", "").commit();
-                Toast.makeText((Context)MainActivity.this, (CharSequence)"\u52a8\u6001\u58c1\u7eb8\u64ad\u653e\u5931\u8d25", 0).show();
+                // 播放失败只隐藏视频，不擦除已保存的壁纸设置：
+                // 开机瞬时错误（解码器/存储未就绪）不应导致用户设置永久丢失，下次 onResume 会重试
                 return true;
             }
         });
@@ -2892,6 +2905,17 @@ public class MainActivity extends Activity
         this.loadAppsAsync();
         this.updateClock();
         this.handler.postDelayed(this.clockTick, 1000L);
+        // 开机后存储挂载/解码器就绪有先后：延迟重试一次动态壁纸恢复，让瞬时失败自愈
+        this.handler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                final String saved = getSharedPreferences("launcher", 0).getString("video_source", "");
+                if (saved != null && saved.length() > 0 && !saved.equals(videoPreparedSource)) {
+                    scanWallpapers();
+                    applySavedWallpaper();
+                }
+            }
+        }, 2500L);
         final IntentFilter intentFilter = new IntentFilter("android.intent.action.PACKAGE_REMOVED");
         intentFilter.addDataScheme("package");
         this.registerReceiver(this.packageReceiver, intentFilter);

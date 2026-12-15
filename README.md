@@ -2,8 +2,24 @@
 
 一个面向 Android TV / 小米电视的轻量级桌面（Launcher）替代应用。项目不依赖 Gradle，使用本机 Android SDK 工具链通过 Python 脚本手工构建，最终产物为 `qing-launcher.apk`。
 
+## 界面预览
+
+<table>
+  <tr>
+    <td align="center"><b>桌面主页</b><br><img src="screenshots/01-home.jpg" width="640"></td>
+    <td align="center"><b>壁纸设置</b><br><img src="screenshots/02-wallpaper-settings.jpg" width="640"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>动态壁纸列表</b><br><img src="screenshots/03-video-wallpapers.jpg" width="640"></td>
+    <td align="center"><b>应用显示/隐藏</b><br><img src="screenshots/04-app-settings.jpg" width="640"></td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2"><b>图标设置</b><br><img src="screenshots/05-icon-settings.jpg" width="640"></td>
+  </tr>
+</table>
+
 - 包名：`com.hua.tvlauncher`
-- 版本：`1.0`（versionCode 1）
+- 版本：`1.0.2`（versionCode 3）
 - 界面语言：中文
 - 屏幕方向：强制横屏
 - 最低系统版本：Android 6.0（API 23）
@@ -64,6 +80,7 @@
 │   └── values/strings.xml           # 应用名称“清爽桌面”
 ├── assets/
 │   └── wallpapers/                  # 内置静态壁纸（wp46.jpg ~ wp50.jpg）
+├── screenshots/                     # README 界面预览图
 └── qing-launcher.apk                # 构建产物（未纳入版本管理）
 ```
 
@@ -71,14 +88,14 @@
 
 ### 环境要求
 
-- Windows 系统（脚本中 SDK 与 JDK 路径为 Windows 绝对路径）
+- Windows / Linux / macOS 均可（构建脚本自动探测工具链路径）
 - Python 3.x
-- JDK 17（脚本默认：`C:\Users\yuanhua\.jdks\corretto-17.0.21.1`）
-- Android SDK：
-  - Build Tools `34.0.0`（`aapt2.exe`、`zipalign.exe`、`d8.jar`、`apksigner.jar`）
-  - Platform `android-23`（`android.jar`）
+- JDK（脚本会依次尝试 Windows 默认路径、`JAVA_HOME`、`PATH` 中的 `javac`）
+- Android SDK（脚本依次尝试 `ANDROID_SDK_ROOT`、`ANDROID_HOME`、常见安装目录）：
+  - Build Tools：优先 `34.0.0`，否则取已安装的最高稳定版（需含 `aapt2`、`zipalign`、`d8.jar`、`apksigner.jar`）
+  - Platform：优先 `android-23`（`android.jar`），否则取已安装的最高版本
 
-> 在其他机器上构建前，请先修改 `build.py` 顶部的 `SDK`、`BT`、`ANDROID_JAR`、`JDK` 路径常量。
+> 一般不会手动改路径；若自动探测结果不符合预期，可设置 `ANDROID_HOME` / `JAVA_HOME` 环境变量覆盖。
 
 ### 构建步骤
 
@@ -135,7 +152,7 @@ adb shell mkdir -p /sdcard/wallpager/static /sdcard/wallpager/movie
 
 - `targetSdkVersion` 为 23，未适配后续 Android 版本的存储权限与后台限制。
 - 信号源功能依赖小米电视播放器组件，其他品牌设备无法使用。
-- 构建脚本中的 SDK / JDK 路径为作者本机路径，跨平台使用需修改。
+- 构建脚本可自动探测 SDK / JDK 路径，但依赖本机已安装对应工具链，未内置自动下载。
 - 签名密钥不入库；新克隆的仓库需要自行生成或提供 `debug.keystore`。
 
 ## 版本管理
