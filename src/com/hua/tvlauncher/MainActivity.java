@@ -284,17 +284,20 @@ public class MainActivity extends Activity
         this.packageReceiver = new BroadcastReceiver() {
             
             public void onReceive(final Context context, final Intent intent) {
-                if (!"android.intent.action.PACKAGE_REMOVED".equals(intent.getAction())) {
+                final String action = intent.getAction();
+                // 覆盖安装会先发一个 REPLACING 的 REMOVED，跳过它，等随后的 ADDED 统一重扫
+                if ("android.intent.action.PACKAGE_REMOVED".equals(action)
+                        && intent.getBooleanExtra("android.intent.extra.REPLACING", false)) {
                     return;
                 }
-                if (intent.getBooleanExtra("android.intent.extra.REPLACING", false)) {
+                if (!"android.intent.action.PACKAGE_ADDED".equals(action)
+                        && !"android.intent.action.PACKAGE_REMOVED".equals(action)
+                        && !"android.intent.action.PACKAGE_CHANGED".equals(action)) {
                     return;
                 }
-                final Uri data = intent.getData();
-                if (data == null) {
-                    return;
-                }
-                removeAppByPackage(data.getSchemeSpecificPart());
+                // 安装 / 卸载 / 应用变更后全量重扫：同步刷新桌面应用行与设置页应用列表
+                android.util.Log.d("QingLauncher", "pkg broadcast " + action + " -> reload apps");
+                loadAppsAsync();
             }
         };
         this.itemFocus = (View.OnFocusChangeListener)new View.OnFocusChangeListener() {
@@ -1480,6 +1483,10 @@ public class MainActivity extends Activity
                     public void run() {
                         applyAppConfig(apps);
                         buildAppRow(visibleApps());
+                        // 设置页的显示/隐藏、排序列表也随应用变化刷新（列表视图存在时才重建）
+                        if (appCfgList != null) {
+                            buildAppCfgList();
+                        }
                     }
                 });
             }
@@ -2916,7 +2923,10 @@ public class MainActivity extends Activity
                 }
             }
         }, 2500L);
-        final IntentFilter intentFilter = new IntentFilter("android.intent.action.PACKAGE_REMOVED");
+        final IntentFilter intentFilter = new IntentFilter();
+        intentFilter.addAction("android.intent.action.PACKAGE_ADDED");
+        intentFilter.addAction("android.intent.action.PACKAGE_REMOVED");
+        intentFilter.addAction("android.intent.action.PACKAGE_CHANGED");
         intentFilter.addDataScheme("package");
         this.registerReceiver(this.packageReceiver, intentFilter);
     }
