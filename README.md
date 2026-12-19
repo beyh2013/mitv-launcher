@@ -20,7 +20,7 @@
 </table>
 
 - 包名：`com.hua.tvlauncher`
-- 版本：`1.0.3`（versionCode 4）
+- 版本：`1.0.4`（versionCode 5）
 - 界面语言：中文
 - 屏幕方向：强制横屏
 - 最低系统版本：Android 6.0（API 23）

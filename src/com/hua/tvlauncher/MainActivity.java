@@ -90,6 +90,7 @@ import android.view.View.OnFocusChangeListener;
 import android.widget.HorizontalScrollView;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.widget.ScrollView;
 import android.widget.FrameLayout;
 import android.widget.TextView;
@@ -128,6 +129,8 @@ public class MainActivity extends Activity
     private final List<Runnable> appActions;
     private final List<View> appCards;
     private int appCfgIndex;
+    private int appCfgKeepScrollY = -1;
+    private ViewTreeObserver.OnGlobalLayoutListener appCfgScrollListener;
     private LinearLayout appCfgList;
     private ScrollView appCfgScroll;
     private TextView appHint;
@@ -722,6 +725,14 @@ public class MainActivity extends Activity
     }
     
     private void buildAppCfgList() {
+        // 重建会清空 ScrollView 内容导致滚动位置归零，先记住当前位置，布局完成后恢复。
+        // 列表不可见时没有有效滚动位置，不要记陈旧值。
+        if (this.appPage != null && this.appPage.getVisibility() == 0 && this.appCfgScroll != null) {
+            this.appCfgKeepScrollY = this.appCfgScroll.getScrollY();
+        }
+        else {
+            this.appCfgKeepScrollY = -1;
+        }
         this.appCfgList.removeAllViews();
         // 应用列表行与其它设置项统一：玻璃卡片 + 60% 宽
         final int cardWidth = (int)(this.getResources().getDisplayMetrics().widthPixels * 0.6);
@@ -3116,23 +3127,91 @@ public class MainActivity extends Activity
         for (int i = 0; i < this.appCfgList.getChildCount(); ++i) {
             this.appCfgList.getChildAt(i).setSelected(b && i == this.appCfgIndex);
         }
-        if (b) {
-            final int appCfgIndex = this.appCfgIndex;
-            if (appCfgIndex >= 0 && appCfgIndex < this.appCfgList.getChildCount()) {
-                final View child = this.appCfgList.getChildAt(this.appCfgIndex);
-                final int top = child.getTop();
-                final int bottom = child.getBottom();
-                final int scrollY = this.appCfgScroll.getScrollY();
-                final int height = this.appCfgScroll.getHeight();
-                if (height > 0) {
-                    if (top < scrollY) {
-                        this.appCfgScroll.smoothScrollTo(0, top);
-                    }
-                    else if (bottom > scrollY + height) {
-                        this.appCfgScroll.smoothScrollTo(0, bottom - height);
-                    }
-                }
+        this.applyAppCfgScroll();
+    }
+
+    // 应用列表滚动定位。
+    // 1) 列表重建（buildAppCfgList）会先清空内容，ScrollView 的滚动位置随之归零，
+    //    用 appCfgKeepScrollY 记住重建前的位置，布局完成后恢复；
+    // 2) 恢复后再做一次最小幅度校正，保证当前选中项完整落在可视区内。
+    private void applyAppCfgScroll() {
+        final ScrollView scroll = this.appCfgScroll;
+        final LinearLayout list = this.appCfgList;
+        if (scroll == null || list == null) {
+            return;
+        }
+        // 设置页未打开时没有有效滚动位置，清掉待恢复值，避免陈旧值泄漏到下次打开
+        if (this.wpOverlay == null || this.wpOverlay.getVisibility() != 0
+            || this.appPage == null || this.appPage.getVisibility() != 0) {
+            this.appCfgKeepScrollY = -1;
+            this.cancelAppCfgScrollListener();
+            return;
+        }
+        final int index = this.appCfgIndex;
+        if (index < 0 || index >= list.getChildCount()) {
+            return;
+        }
+        final View child = list.getChildAt(index);
+        if (child.getHeight() <= 0 || scroll.getHeight() <= 0) {
+            // 重建瞬间子 View 尚未完成布局，位置信息不可信，等布局完成后再定位
+            this.scheduleAppCfgScroll();
+            return;
+        }
+        // 布局已就绪：先恢复重建前的滚动位置，再保证当前项完整可见
+        if (this.appCfgKeepScrollY >= 0) {
+            scroll.scrollTo(0, this.appCfgKeepScrollY);
+            this.appCfgKeepScrollY = -1;
+        }
+        if (this.settingsZone == 1 && this.settingsTab == 1) {
+            final int top = child.getTop();
+            final int bottom = child.getBottom();
+            final int scrollY = scroll.getScrollY();
+            final int height = scroll.getHeight();
+            if (top < scrollY) {
+                scroll.scrollTo(0, top);
             }
+            else if (bottom > scrollY + height) {
+                scroll.scrollTo(0, bottom - height);
+            }
+        }
+    }
+
+    // 布局完成后回调一次，重新定位
+    private void scheduleAppCfgScroll() {
+        if (this.appCfgScrollListener != null) {
+            return;
+        }
+        final ScrollView scroll = this.appCfgScroll;
+        if (scroll == null) {
+            return;
+        }
+        final ViewTreeObserver observer = scroll.getViewTreeObserver();
+        if (observer == null || !observer.isAlive()) {
+            return;
+        }
+        this.appCfgScrollListener = new ViewTreeObserver.OnGlobalLayoutListener() {
+            @Override
+            public void onGlobalLayout() {
+                cancelAppCfgScrollListener();
+                applyAppCfgScroll();
+            }
+        };
+        observer.addOnGlobalLayoutListener(this.appCfgScrollListener);
+    }
+
+    private void cancelAppCfgScrollListener() {
+        final ViewTreeObserver.OnGlobalLayoutListener listener = this.appCfgScrollListener;
+        this.appCfgScrollListener = null;
+        if (listener == null) {
+            return;
+        }
+        final ScrollView scroll = this.appCfgScroll;
+        if (scroll == null) {
+            return;
+        }
+        final ViewTreeObserver observer = scroll.getViewTreeObserver();
+        if (observer != null && observer.isAlive()) {
+            observer.removeOnGlobalLayoutListener(listener);
         }
     }
     
