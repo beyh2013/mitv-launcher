@@ -7,19 +7,20 @@
 <table>
   <tr>
     <td align="center"><b>桌面主页</b><br><img src="screenshots/01-home.jpg" width="640"></td>
+    <td align="center"><b>所有应用</b><br><img src="screenshots/06-all-apps.jpg" width="640"></td>
+  </tr>
+  <tr>
     <td align="center"><b>壁纸设置</b><br><img src="screenshots/02-wallpaper-settings.jpg" width="640"></td>
+    <td align="center"><b>应用显示/隐藏</b><br><img src="screenshots/03-app-settings.jpg" width="640"></td>
   </tr>
   <tr>
-    <td align="center"><b>动态壁纸列表</b><br><img src="screenshots/03-video-wallpapers.jpg" width="640"></td>
-    <td align="center"><b>应用显示/隐藏</b><br><img src="screenshots/04-app-settings.jpg" width="640"></td>
-  </tr>
-  <tr>
-    <td align="center" colspan="2"><b>图标设置</b><br><img src="screenshots/05-icon-settings.jpg" width="640"></td>
+    <td align="center"><b>图标设置</b><br><img src="screenshots/04-icon-settings.jpg" width="640"></td>
+    <td align="center"><b>锁屏设置</b><br><img src="screenshots/05-lock-settings.jpg" width="640"></td>
   </tr>
 </table>
 
 - 包名：`com.hua.tvlauncher`
-- 版本：`1.0.2`（versionCode 3）
+- 版本：`1.0.3`（versionCode 4）
 - 界面语言：中文
 - 屏幕方向：强制横屏
 - 最低系统版本：Android 6.0（API 23）
@@ -35,7 +36,21 @@
   - 长按 OK 进入排序模式，上下键移动、OK 保存、返回取消；
   - 在“所有应用”页面隐藏 / 显示应用；
   - 在应用详情中卸载应用（系统应用或不可卸载应用会提示失败）。
+- Dock 栏宽度受屏幕宽度限制，不会超出可视区域；图标过多时由横向滚动承载。
 - 全部操作围绕遥控器设计，不依赖触摸屏（Manifest 中 `touchscreen` 特性为 non-required）。
+
+### “所有应用”页面
+
+- 灰白底 + 直角玻璃卡片的应用网格，图标使用应用原始图标，不加统一底板。
+- 选中卡片为蓝色实底、1px 灰色描边、右下方柔和投影；焦点卡片轻微放大（1.05 倍）。
+- 方向键按行列精确跳转：左右同行、上下同列，不会跨行错位或跳出版面。
+
+### 锁屏
+
+- 可选的 6 位数字密码锁屏，开机 / 回到桌面时需要输入密码。
+- 九宫格数字键盘，数字键带明确的高亮反馈；输入满 6 位自动校验。
+- 支持设置应急解锁码，忘记密码时可用于解锁。
+- 锁屏启用状态可在「桌面设置 → 锁屏设置」中开关，密码与应急码均可修改。
 
 ### 壁纸
 
@@ -45,10 +60,13 @@
 
 ### 桌面设置
 
-- Dock 图标大小调整（范围 32–1024，默认 64）。
-- 是否显示应用名称开关。
-- 壁纸选择、清除动态壁纸缓存。
-- 所有设置通过 `SharedPreferences`（文件名 `launcher`）持久化，键包括：`wallpaper`、`wallpaper_source`、`video_source`、`app_order`、`app_hidden`、`dock_icon`、`dock_labels`。
+设置页采用**深色玻璃卡片**风格（方案 A）：磨砂玻璃卡片底 + 蓝色实底选中态，卡片宽度统一为屏幕的 60%，四个标签分别为「壁纸设置 / 应用设置 / 图标设置 / 锁屏设置」。
+
+- **壁纸设置**：静态 / 动态壁纸切换、动态壁纸缩略图列表、清除动态壁纸缓存。
+- **应用设置**：应用显示 / 隐藏列表（与桌面实时同步）。
+- **图标设置**：Dock 图标大小调整（范围 32–1024，默认 64）、是否显示应用名称开关。
+- **锁屏设置**：启用密码锁屏开关、修改 6 位密码、修改应急解锁码。
+- 所有设置通过 `SharedPreferences`（文件名 `launcher`）持久化，键包括：`wallpaper`、`wallpaper_source`、`video_source`、`app_order`、`app_hidden`、`dock_icon`、`dock_labels`、`lock_enabled`、`lock_password`、`lock_backup`。
 
 ## 遥控器操作
 
@@ -59,7 +77,9 @@
 | OK / 确定 | 确认、启动应用、应用壁纸 |
 | 长按 OK | 在应用页进入排序模式 |
 | 返回 | 退出当前页面 / 取消排序 / 关闭弹层 |
-| 菜单 | 在桌面页打开快捷入口 |
+| 菜单 | 打开桌面设置页 |
+
+锁屏状态下所有按键由锁屏界面接管，无法绕过。
 
 各页面底部有操作提示文案，以实际界面显示为准。
 

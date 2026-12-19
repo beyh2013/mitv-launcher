@@ -32,6 +32,11 @@ import android.graphics.drawable.StateListDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.RectF;
+import android.graphics.LinearGradient;
+import android.graphics.Shader;
+import android.graphics.BitmapShader;
+import android.graphics.ColorFilter;
+import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Canvas;
 import android.graphics.Bitmap.Config;
@@ -61,6 +66,8 @@ import android.view.View.OnClickListener;
 import android.text.TextUtils;
 import android.text.TextUtils.TruncateAt;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.LayerDrawable;
+import android.content.res.ColorStateList;
 import android.content.ComponentName;
 import android.net.Uri;
 import android.content.Intent;
@@ -71,6 +78,7 @@ import android.view.animation.AccelerateDecelerateInterpolator;
 import java.util.HashSet;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Random;
 import android.widget.VideoView;
 import android.content.BroadcastReceiver;
 import android.widget.ImageView;
@@ -133,7 +141,7 @@ public class MainActivity extends Activity
     private TextView clockView;
     private TextView dateView;
     private LinearLayout dockLabelRow;
-    private TextView dockLabelText;
+    private View dockLabelSwitch;
     private DockLayer dockLayer;
     private LinearLayout dockSizeRow;
     private TextView dockSizeText;
@@ -144,11 +152,28 @@ public class MainActivity extends Activity
     private final Runnable drawerLongPress;
     private boolean drawerLongPressFired;
     private DrawerItem drawerUninstallItem;
+    // 「所有应用」网格的列数，用于方向键在网格内做精确的行列跳转
+    private int drawerColumns;
     private final Handler handler;
     private final Set<String> hiddenApps;
     private LinearLayout iconPage;
     private int iconSettingRow;
     private boolean ignoreNextOkUp;
+    // 密码锁屏
+    private FrameLayout lockOverlay;
+    private TextView lockTitleView;
+    private TextView lockDotsView;
+    private TextView lockHintView;
+    private final List<View> lockKeyViews;
+    private final List<TextView> lockKeyLabels;
+    private int lockKeyIndex;
+    private final StringBuilder lockInput;
+    private int lockMode;               // 0=解锁 1=设置主密码 2=设置应急码 3=确认主密码 4=确认应急码
+    private String lockFirstInput;
+    private boolean lockFirstShown;     // 本次进程是否已经弹过开机锁屏
+    private int lockSettingRow;         // 锁屏设置标签内的焦点行
+    private LinearLayout lockPage;
+    private final List<View> lockSettingRows;
     private final View.OnFocusChangeListener itemFocus;
     private final List<WpItem> movieItems;
     private final Map<String, Bitmap> movieThumbCache;
@@ -213,6 +238,15 @@ public class MainActivity extends Activity
         this.okLongPressFired = false;
         this.okUpConsumed = false;
         this.appOrderBackup = new ArrayList<AppEntry>();
+        this.lockKeyViews = new ArrayList<View>();
+        this.lockKeyLabels = new ArrayList<TextView>();
+        this.lockInput = new StringBuilder();
+        this.lockSettingRows = new ArrayList<View>();
+        this.lockKeyIndex = 0;
+        this.lockMode = 0;
+        this.lockFirstInput = null;
+        this.lockFirstShown = false;
+        this.lockSettingRow = 0;
         this.iconSettingRow = 0;
         this.allApps = new ArrayList<AppEntry>();
         this.hiddenApps = new HashSet<String>();
@@ -252,12 +286,17 @@ public class MainActivity extends Activity
                 else if (drawerCell == view) {
                     drawerCell = null;
                 }
+                // 选中态卡片为蓝底，标题文字切换为白色；失焦恢复深色
+                final Object tag = view.getTag();
+                if (tag instanceof TextView) {
+                    ((TextView)tag).setTextColor(b ? 0xFFFFFFFF : 0xFF2B3138);
+                }
                 view.animate().cancel();
                 final ViewPropertyAnimator animate = view.animate();
-                final float n = 1.08f;
+                final float n = 1.05f;
                 float n2;
                 if (b) {
-                    n2 = 1.08f;
+                    n2 = 1.05f;
                 }
                 else {
                     n2 = 1.0f;
@@ -370,7 +409,7 @@ public class MainActivity extends Activity
     private void adjustDockIcon(int max) {
         max = Math.max(32, Math.min(1024, this.dockIconDp() + max));
         this.setDockIconDp(max);
-        this.dockSizeText.setText((CharSequence)String.valueOf(max));
+        this.dockSizeText.setText((CharSequence)("\u2039 " + max + " \u203a"));
         if (!this.allApps.isEmpty()) {
             this.buildAppRow(this.visibleApps());
         }
@@ -472,50 +511,66 @@ public class MainActivity extends Activity
         this.drawerCell = null;
         this.drawerUninstallItem = null;
         final int widthPixels = this.getResources().getDisplayMetrics().widthPixels;
-        final int p = this.p(14);
-        final int max = Math.max(4, (widthPixels - this.p(96)) / this.p(132));
-        final int p2 = this.p(96);
-        final int n = max - 1;
-        final int n2 = (widthPixels - p2 - p * n) / max;
-        final int min = Math.min(this.p(56), n2 - this.p(32));
-        final int p3 = this.p(50);
+        // 直角竖条卡片：列宽收窄、行高加大，卡片比例更接近竖向长条
+        // 列间距留宽，给卡片右下方的投影留出绘制空间
+        final int gap = this.p(26);
+        final int cellTarget = this.p(104);
+        // 右侧额外留白，给卡片投影留出绘制空间
+        final int shadowRoom = this.p(18);
+        final int contentWidth = widthPixels - this.p(96) - shadowRoom;
+        final int columns = Math.max(4, contentWidth / (cellTarget + gap));
+        this.drawerColumns = columns;
+        final int n = columns - 1;
+        final int cellWidth = (contentWidth - gap * n) / columns;
+        final int iconSize = Math.min(this.p(62), cellWidth - this.p(20));
+        // 行高比卡片略高，给焦点卡片的放大效果留出上下余量
+        final int rowHeight = this.p(166);
         Object o = null;
         for (int i = 0; i < this.allApps.size(); ++i) {
-            final int n3 = i % max;
+            final int n3 = i % columns;
             if (n3 == 0) {
                 o = new LinearLayout((Context)this);
                 ((LinearLayout)o).setOrientation(0);
-                final LinearLayout.LayoutParams linearLayout_LayoutParams = new LinearLayout.LayoutParams(-1, p3 + min);
-                linearLayout_LayoutParams.bottomMargin = this.p(10);
+                // 不裁剪子视图：焦点放大时边框与投影才不会被切掉
+                ((LinearLayout)o).setClipChildren(false);
+                final LinearLayout.LayoutParams linearLayout_LayoutParams = new LinearLayout.LayoutParams(-1, rowHeight);
+                linearLayout_LayoutParams.bottomMargin = this.p(20);
                 this.allAppsGrid.addView((View)o, (ViewGroup.LayoutParams)linearLayout_LayoutParams);
             }
             final AppEntry app = this.allApps.get(i);
             final FrameLayout cell = new FrameLayout((Context)this);
             cell.setFocusable(true);
-            cell.setBackground(this.makeCardBg());
+            // 为每个卡片分配唯一 ID，用于显式指定焦点邻居（左右上下）
+            cell.setId(View.generateViewId());
+            cell.setBackground(this.makeGlassCardBg());
+            cell.setPadding(this.p(8), this.p(20), this.p(8), this.p(14));
             final LinearLayout linearLayout = new LinearLayout((Context)this);
             linearLayout.setOrientation(1);
             linearLayout.setGravity(17);
-            linearLayout.setPadding(this.p(6), this.p(6), this.p(6), this.p(6));
+            linearLayout.setPadding(0, 0, 0, 0);
             final ImageView imageView = new ImageView((Context)this);
+            imageView.setScaleType(ImageView.ScaleType.FIT_CENTER);
             imageView.setImageDrawable(app.icon);
-            linearLayout.addView((View)imageView, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(min, min));
-            final TextView tv = this.tv(13.0f, -419430401, false);
+            linearLayout.addView((View)imageView, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(iconSize, iconSize));
+            final TextView tv = this.tv(12.5f, 0xFF2B3138, false);
             tv.setText((CharSequence)app.label);
             tv.setSingleLine(true);
             tv.setGravity(17);
             tv.setEllipsize(TextUtils.TruncateAt.END);
+            tv.setShadowLayer(0.0f, 0.0f, 0.0f, 0);
             final LinearLayout.LayoutParams linearLayout_LayoutParams2 = new LinearLayout.LayoutParams(-1, -2);
-            linearLayout_LayoutParams2.topMargin = this.p(6);
+            linearLayout_LayoutParams2.topMargin = this.p(12);
             linearLayout.addView((View)tv, (ViewGroup.LayoutParams)linearLayout_LayoutParams2);
             cell.addView((View)linearLayout, (ViewGroup.LayoutParams)new FrameLayout.LayoutParams(-1, -1));
+            // 用 tag 把标题 TextView 绑到 cell，焦点变化时切换文字颜色
+            cell.setTag((Object)tv);
             final TextView uninstall = new TextView((Context)this);
             uninstall.setText((CharSequence)"\u5378\u8f7d");
-            uninstall.setTextSize(11.5f);
+            uninstall.setTextSize(10.0f);
             uninstall.setTextColor(-1);
             uninstall.setGravity(17);
             uninstall.setBackground(this.makeUninstallBg());
-            uninstall.setPadding(this.p(10), this.p(4), this.p(10), this.p(4));
+            uninstall.setPadding(this.p(9), this.p(4), this.p(9), this.p(4));
             uninstall.setVisibility(8);
             uninstall.setFocusable(true);
             final FrameLayout.LayoutParams frameLayout_LayoutParams = new FrameLayout.LayoutParams(-2, -2);
@@ -523,13 +578,13 @@ public class MainActivity extends Activity
             frameLayout_LayoutParams.topMargin = this.p(4);
             frameLayout_LayoutParams.rightMargin = this.p(4);
             cell.addView((View)uninstall, (ViewGroup.LayoutParams)frameLayout_LayoutParams);
-            final LinearLayout.LayoutParams linearLayout_LayoutParams3 = new LinearLayout.LayoutParams(n2, -1);
+            final LinearLayout.LayoutParams linearLayout_LayoutParams3 = new LinearLayout.LayoutParams(cellWidth, -1);
             int rightMargin;
             if (n3 == n) {
                 rightMargin = 0;
             }
             else {
-                rightMargin = p;
+                rightMargin = gap;
             }
             linearLayout_LayoutParams3.rightMargin = rightMargin;
             ((LinearLayout)o).addView((View)cell, (ViewGroup.LayoutParams)linearLayout_LayoutParams3);
@@ -540,7 +595,7 @@ public class MainActivity extends Activity
             this.drawerItems.add(drawerItem);
             cell.setOnFocusChangeListener(this.drawerCellFocus);
             uninstall.setOnFocusChangeListener((View.OnFocusChangeListener)new View.OnFocusChangeListener() {
-                
+
                 public void onFocusChange(final View view, final boolean b) {
                     if (!b) {
                         hideDrawerUninstall(false);
@@ -548,32 +603,145 @@ public class MainActivity extends Activity
                 }
             });
             uninstall.setOnClickListener((View.OnClickListener)new View.OnClickListener() {
-                
+
                 public void onClick(final View view) {
                     hideDrawerUninstall(true);
                     uninstallApp(drawerItem.app);
                 }
             });
         }
+        this.linkDrawerFocus(columns);
+    }
+
+    // 显式指定网格内每个卡片的焦点邻居：
+    // 默认的几何焦点搜索在有缩放动画、自定义边距时容易找错目标（例如第二行第一列按右键跳不到第二行第二列），
+    // 这里按行优先顺序直接连接：右=同行的下一个、左=同行的上一个、下=同列下一行、上=同列上一行
+    // 注意左右不能跨行，否则第一行末尾按右键会跳到第二行第一列
+    private void linkDrawerFocus(final int columns) {
+        final int total = this.drawerItems.size();
+        for (int i = 0; i < total; ++i) {
+            final View cell = this.drawerItems.get(i).cell;
+            final int column = i % columns;
+            // 右：同行下一个
+            if (column != columns - 1 && i + 1 < total) {
+                cell.setNextFocusRightId(this.drawerItems.get(i + 1).cell.getId());
+            }
+            // 左：同行上一个
+            if (column != 0 && i - 1 >= 0) {
+                cell.setNextFocusLeftId(this.drawerItems.get(i - 1).cell.getId());
+            }
+            // 下：同列下一行
+            if (i + columns < total) {
+                cell.setNextFocusDownId(this.drawerItems.get(i + columns).cell.getId());
+            }
+            // 上：同列上一行
+            if (i - columns >= 0) {
+                cell.setNextFocusUpId(this.drawerItems.get(i - columns).cell.getId());
+            }
+        }
+    }
+
+    // 「所有应用」网格内自己处理方向键：焦点在卡片上时，按行列精确跳到相邻卡片，
+    // 到边界就停在原地（不再交给框架几何搜索，避免焦点跳出页面或跳错行）
+    private boolean handleGridFocusKey(final KeyEvent keyEvent) {
+        if (keyEvent.getAction() != 0) {
+            return false;
+        }
+        final int keyCode = keyEvent.getKeyCode();
+        final int direction;
+        if (keyCode == 21) {
+            direction = 0;
+        }
+        else if (keyCode == 22) {
+            direction = 1;
+        }
+        else if (keyCode == 19) {
+            direction = 2;
+        }
+        else if (keyCode == 20) {
+            direction = 3;
+        }
+        else {
+            return false;
+        }
+        final int columns = this.drawerColumns;
+        if (columns <= 0) {
+            return false;
+        }
+        final View focused = this.getCurrentFocus();
+        if (focused == null) {
+            return false;
+        }
+        // 找到当前焦点对应的卡片下标（焦点在卸载按钮等子控件上时不接管）
+        int index = -1;
+        for (int i = 0; i < this.drawerItems.size(); ++i) {
+            if (this.drawerItems.get(i).cell == focused) {
+                index = i;
+                break;
+            }
+        }
+        if (index < 0) {
+            return false;
+        }
+        final int total = this.drawerItems.size();
+        final int column = index % columns;
+        int target = -1;
+        if (direction == 0) {
+            // 左：同行上一个
+            if (column != 0) {
+                target = index - 1;
+            }
+        }
+        else if (direction == 1) {
+            // 右：同行下一个
+            if (column != columns - 1 && index + 1 < total) {
+                target = index + 1;
+            }
+        }
+        else if (direction == 2) {
+            // 上：同列上一行
+            if (index - columns >= 0) {
+                target = index - columns;
+            }
+        }
+        else {
+            // 下：同列下一行
+            if (index + columns < total) {
+                target = index + columns;
+            }
+        }
+        if (target < 0) {
+            // 已到边界：吞掉事件，避免焦点跳出网格
+            return true;
+        }
+        final View targetView = this.drawerItems.get(target).cell;
+        if (targetView != null) {
+            targetView.requestFocus();
+        }
+        return true;
     }
     
     private void buildAppCfgList() {
         this.appCfgList.removeAllViews();
+        // 应用列表行与其它设置项统一：玻璃卡片 + 60% 宽
+        final int cardWidth = (int)(this.getResources().getDisplayMetrics().widthPixels * 0.6);
         for (int i = 0; i < this.allApps.size(); ++i) {
             final AppEntry appEntry = this.allApps.get(i);
             final LinearLayout linearLayout = new LinearLayout((Context)this);
             linearLayout.setOrientation(0);
             linearLayout.setGravity(16);
-            linearLayout.setPadding(this.p(8), 0, this.p(8), 0);
+            linearLayout.setPadding(this.p(14), this.p(9), this.p(14), this.p(9));
+            linearLayout.setBackground(this.makeSettingCardBg());
             final ImageView imageView = new ImageView((Context)this);
             imageView.setImageDrawable(appEntry.icon);
-            linearLayout.addView((View)imageView, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(this.p(18), this.p(18)));
-            final TextView tv = this.tv(11.5f, -419430401, false);
+            linearLayout.addView((View)imageView, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(this.p(24), this.p(24)));
+            final TextView tv = this.tv(12.5f, 0xFFFFFFFF, false);
             tv.setText((CharSequence)appEntry.label);
             tv.setSingleLine(true);
-            tv.setPadding(this.p(8), 0, 0, 0);
+            tv.setTextColor(this.makeSettingTextColor(0xFFFFFFFF, 0xFFFFFFFF));
+            tv.setPadding(this.p(10), 0, 0, 0);
             linearLayout.addView((View)tv, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(0, -2, 1.0f));
-            final TextView tv2 = this.tv(10.5f, -1711276033, false);
+            final TextView tv2 = this.tv(11.0f, 0x99FFFFFF, false);
             String text;
             if (this.hiddenApps.contains(this.appKey(appEntry))) {
                 text = "\u5df2\u9690\u85cf";
@@ -582,17 +750,10 @@ public class MainActivity extends Activity
                 text = "\u663e\u793a";
             }
             tv2.setText((CharSequence)text);
+            tv2.setTextColor(this.makeSettingTextColor(0x99FFFFFF, 0xC9FFFFFF));
             linearLayout.addView((View)tv2, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-2, -2));
-            Drawable background;
-            if (this.appSortMode) {
-                background = this.makeSelBg(-4959479);
-            }
-            else {
-                background = this.makeSelBg();
-            }
-            linearLayout.setBackground(background);
-            final LinearLayout.LayoutParams linearLayout_LayoutParams = new LinearLayout.LayoutParams(-1, this.p(26));
-            linearLayout_LayoutParams.bottomMargin = this.p(2);
+            final LinearLayout.LayoutParams linearLayout_LayoutParams = new LinearLayout.LayoutParams(cardWidth, -2);
+            linearLayout_LayoutParams.bottomMargin = this.p(8);
             this.appCfgList.addView((View)linearLayout, (ViewGroup.LayoutParams)linearLayout_LayoutParams);
         }
         this.refreshAppCfgSel();
@@ -691,6 +852,8 @@ public class MainActivity extends Activity
         this.appRow.setClipToPadding(false);
         this.appScroll.addView((View)this.appRow, (ViewGroup.LayoutParams)new FrameLayout.LayoutParams(-2, -2));
         (this.dockLayer = new DockLayer((Context)this)).setBackground(this.makeGlassBg());
+        // 限制 Dock 栏宽度不超过屏幕（左右各留 12dp 边距），图标过多时由 appScroll 横向滚动
+        this.dockLayer.setWidthLimit(this.getResources().getDisplayMetrics().widthPixels - this.p(24));
         this.dockLayer.addView((View)this.appScroll, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-2, -2));
         final FrameLayout.LayoutParams frameLayout_LayoutParams = new FrameLayout.LayoutParams(-2, -2);
         frameLayout_LayoutParams.gravity = 81;
@@ -717,23 +880,26 @@ public class MainActivity extends Activity
         final LinearLayout linearLayout4 = new LinearLayout((Context)this);
         linearLayout4.setOrientation(1);
         linearLayout4.setPadding(this.p(48), this.p(20), this.p(48), this.p(20));
+        final LinearLayout titleRow = new LinearLayout((Context)this);
+        titleRow.setOrientation(0);
+        titleRow.setGravity(16);
         final TextView tv = this.tv(22.0f, -1, true);
         tv.setText((CharSequence)"\u684c\u9762\u8bbe\u7f6e");
-        linearLayout4.addView((View)tv, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-1, -2));
-        final TextView tv2 = this.tv(10.5f, -1711276033, false);
-        tv2.setText((CharSequence)"\u4e0a/\u4e0b\uff1a\u5207\u6362\u6807\u7b7e\u680f\u4e0e\u5185\u5bb9    \u5de6/\u53f3\uff1a\u5207\u6362\u6807\u7b7e / \u9009\u62e9\u4e0e\u8c03\u6574    OK\uff1a\u786e\u8ba4    \u8fd4\u56de\uff1a\u9000\u51fa");
-        final LinearLayout.LayoutParams linearLayout_LayoutParams = new LinearLayout.LayoutParams(-1, -2);
-        linearLayout_LayoutParams.topMargin = this.p(4);
-        linearLayout4.addView((View)tv2, (ViewGroup.LayoutParams)linearLayout_LayoutParams);
+        titleRow.addView((View)tv, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-2, -2));
+        final TextView tv2 = this.tv(10.5f, 0x99FFFFFF, false);
+        tv2.setText((CharSequence)"\u4e0a/\u4e0b \u5207\u6362\u6807\u7b7e\u4e0e\u5185\u5bb9    \u5de6/\u53f3 \u9009\u62e9\u4e0e\u8c03\u6574    OK \u786e\u8ba4");
+        tv2.setGravity(21);
+        titleRow.addView((View)tv2, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(0, -2, 1.0f));
+        linearLayout4.addView((View)titleRow, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-1, -2));
         final LinearLayout linearLayout5 = new LinearLayout((Context)this);
         linearLayout5.setOrientation(0);
         final LinearLayout.LayoutParams linearLayout_LayoutParams2 = new LinearLayout.LayoutParams(-1, -2);
         linearLayout_LayoutParams2.topMargin = this.p(10);
         linearLayout4.addView((View)linearLayout5, (ViewGroup.LayoutParams)linearLayout_LayoutParams2);
         this.tabViews.clear();
-        for (int i = 0; i < 3; ++i) {
+        for (int i = 0; i < 4; ++i) {
             final TextView tv3 = this.tv(13.0f, -1, false);
-            tv3.setText((CharSequence)(new String[] { "\u58c1\u7eb8\u8bbe\u7f6e", "\u5e94\u7528\u8bbe\u7f6e", "\u56fe\u6807\u8bbe\u7f6e" })[i]);
+            tv3.setText((CharSequence)(new String[] { "\u58c1\u7eb8\u8bbe\u7f6e", "\u5e94\u7528\u8bbe\u7f6e", "\u56fe\u6807\u8bbe\u7f6e", "\u9501\u5c4f\u8bbe\u7f6e" })[i]);
             tv3.setGravity(17);
             tv3.setPadding(this.p(16), this.p(6), this.p(16), this.p(6));
             final LinearLayout.LayoutParams linearLayout_LayoutParams3 = new LinearLayout.LayoutParams(-2, -2);
@@ -748,7 +914,6 @@ public class MainActivity extends Activity
         (this.wpPage = new LinearLayout((Context)this)).setOrientation(1);
         final TextView pageHint = this.pageHint("\u5de6\u53f3\u952e\u9009\u62e9\uff0cOK \u5e94\u7528 / \u8fdb\u5165\u52a8\u6001\u58c1\u7eb8\u6587\u4ef6\u5939");
         this.wpHint = pageHint;
-        this.wpPage.addView((View)pageHint, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-1, -2));
         (this.wpScroll = new HorizontalScrollView((Context)this)).setHorizontalScrollBarEnabled(false);
         (this.wpRow = new LinearLayout((Context)this)).setOrientation(0);
         this.wpRow.setPadding(0, this.p(8), 0, 0);
@@ -756,81 +921,439 @@ public class MainActivity extends Activity
         final LinearLayout.LayoutParams linearLayout_LayoutParams5 = new LinearLayout.LayoutParams(-1, -2);
         linearLayout_LayoutParams5.topMargin = this.p(4);
         this.wpPage.addView((View)this.wpScroll, (ViewGroup.LayoutParams)linearLayout_LayoutParams5);
-        (this.wpCacheBtn = new FrameLayout((Context)this)).setBackground(this.makeCacheBtnBg());
-        final TextView tv4 = this.tv(12.0f, -419430401, false);
+        (this.wpCacheBtn = new FrameLayout((Context)this)).setBackground(this.makeGhostBtnBg());
+        final TextView tv4 = this.tv(12.5f, 0xFFFFFFFF, false);
         tv4.setText((CharSequence)"\u6e05\u9664\u52a8\u6001\u58c1\u7eb8\u7f13\u5b58");
         tv4.setGravity(17);
         this.wpCacheBtn.addView((View)tv4, (ViewGroup.LayoutParams)new FrameLayout.LayoutParams(-1, -1));
         final LinearLayout.LayoutParams linearLayout_LayoutParams6 = new LinearLayout.LayoutParams(this.p(230), this.p(46));
         linearLayout_LayoutParams6.topMargin = this.p(20);
         this.wpPage.addView((View)this.wpCacheBtn, (ViewGroup.LayoutParams)linearLayout_LayoutParams6);
+        final LinearLayout.LayoutParams wpHintLp = new LinearLayout.LayoutParams(-1, -2);
+        wpHintLp.topMargin = this.p(12);
+        this.wpPage.addView((View)pageHint, (ViewGroup.LayoutParams)wpHintLp);
         frameLayout.addView((View)this.wpPage, (ViewGroup.LayoutParams)new FrameLayout.LayoutParams(-1, -1));
         (this.appPage = new LinearLayout((Context)this)).setOrientation(1);
         final TextView pageHint2 = this.pageHint("\u4e0a\u4e0b\u952e\u9009\u62e9\uff0cOK \u663e\u793a/\u9690\u85cf\uff0c\u957f\u6309 OK \u6392\u5e8f\uff0c\u5de6\u53f3\u952e\u56de\u6807\u7b7e\u680f");
         this.appHint = pageHint2;
-        this.appPage.addView((View)pageHint2, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-1, -2));
         (this.appCfgScroll = new ScrollView((Context)this)).setVerticalScrollBarEnabled(false);
         (this.appCfgList = new LinearLayout((Context)this)).setOrientation(1);
         this.appCfgScroll.addView((View)this.appCfgList);
         final LinearLayout.LayoutParams linearLayout_LayoutParams7 = new LinearLayout.LayoutParams(-1, 0, 1.0f);
         linearLayout_LayoutParams7.topMargin = this.p(6);
         this.appPage.addView((View)this.appCfgScroll, (ViewGroup.LayoutParams)linearLayout_LayoutParams7);
+        final LinearLayout.LayoutParams appHintLp = new LinearLayout.LayoutParams(-1, -2);
+        appHintLp.topMargin = this.p(12);
+        this.appPage.addView((View)pageHint2, (ViewGroup.LayoutParams)appHintLp);
         frameLayout.addView((View)this.appPage, (ViewGroup.LayoutParams)new FrameLayout.LayoutParams(-1, -1));
         (this.iconPage = new LinearLayout((Context)this)).setOrientation(1);
-        this.iconPage.addView((View)this.pageHint("\u4e0a\u4e0b\u952e\u9009\u62e9\u9879\u76ee\uff0c\u5de6\u53f3\u952e\u8c03\u6574 / \u5207\u6362\uff0cOK \u786e\u8ba4"), (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-1, -2));
+        // 设置项卡片统一宽度：屏幕的 60%
+        final int settingCardWidth = (int)(this.getResources().getDisplayMetrics().widthPixels * 0.6);
+        final LinearLayout iconCards = new LinearLayout((Context)this);
+        iconCards.setOrientation(1);
         (this.dockSizeRow = new LinearLayout((Context)this)).setOrientation(0);
         this.dockSizeRow.setGravity(16);
-        this.dockSizeRow.setPadding(this.p(8), 0, this.p(8), 0);
-        this.dockSizeRow.setBackground(this.makeSelBg());
-        final TextView tv5 = this.tv(11.5f, -419430401, false);
-        tv5.setText((CharSequence)"Dock \u56fe\u6807\u5927\u5c0f");
-        this.dockSizeRow.addView((View)tv5, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(0, -2, 1.0f));
-        final TextView tv6 = this.tv(11.5f, -1, true);
+        this.dockSizeRow.setPadding(this.p(18), this.p(13), this.p(18), this.p(13));
+        this.dockSizeRow.setBackground(this.makeSettingCardBg());
+        final LinearLayout sizeLeft = new LinearLayout((Context)this);
+        sizeLeft.setOrientation(1);
+        final TextView sizeTitle = this.tv(14.0f, 0xFFFFFFFF, true);
+        sizeTitle.setText((CharSequence)"Dock \u56fe\u6807\u5927\u5c0f");
+        sizeTitle.setTextColor(this.makeSettingTextColor(0xFFFFFFFF, 0xFFFFFFFF));
+        sizeLeft.addView((View)sizeTitle, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-1, -2));
+        final TextView sizeDesc = this.tv(10.5f, 0x99FFFFFF, false);
+        sizeDesc.setText((CharSequence)"\u5e95\u90e8 Dock \u680f\u56fe\u6807\u7684\u5c3a\u5bf8");
+        sizeDesc.setTextColor(this.makeSettingTextColor(0x99FFFFFF, 0xC9FFFFFF));
+        final LinearLayout.LayoutParams sizeDescLp = new LinearLayout.LayoutParams(-1, -2);
+        sizeDescLp.topMargin = this.p(3);
+        sizeLeft.addView((View)sizeDesc, (ViewGroup.LayoutParams)sizeDescLp);
+        this.dockSizeRow.addView((View)sizeLeft, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(0, -2, 1.0f));
+        final TextView tv6 = this.tv(13.0f, 0xFFFFFFFF, true);
         this.dockSizeText = tv6;
+        tv6.setGravity(17);
+        tv6.setBackground(this.makeValueChipBg());
+        tv6.setPadding(this.p(14), this.p(5), this.p(14), this.p(5));
         this.dockSizeRow.addView((View)tv6, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-2, -2));
-        final LinearLayout.LayoutParams linearLayout_LayoutParams8 = new LinearLayout.LayoutParams(-1, this.p(30));
-        linearLayout_LayoutParams8.topMargin = this.p(8);
-        this.iconPage.addView((View)this.dockSizeRow, (ViewGroup.LayoutParams)linearLayout_LayoutParams8);
+        final LinearLayout.LayoutParams iconCardLp = new LinearLayout.LayoutParams(settingCardWidth, -2);
+        iconCardLp.topMargin = this.p(12);
+        iconCards.addView((View)this.dockSizeRow, (ViewGroup.LayoutParams)iconCardLp);
         (this.dockLabelRow = new LinearLayout((Context)this)).setOrientation(0);
         this.dockLabelRow.setGravity(16);
-        this.dockLabelRow.setPadding(this.p(8), 0, this.p(8), 0);
-        this.dockLabelRow.setBackground(this.makeSelBg());
-        final TextView tv7 = this.tv(11.5f, -419430401, false);
-        tv7.setText((CharSequence)"\u663e\u793a\u5e94\u7528\u540d\u79f0");
-        this.dockLabelRow.addView((View)tv7, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(0, -2, 1.0f));
-        final TextView tv8 = this.tv(11.5f, -1, true);
-        this.dockLabelText = tv8;
-        this.dockLabelRow.addView((View)tv8, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-2, -2));
-        final LinearLayout.LayoutParams linearLayout_LayoutParams9 = new LinearLayout.LayoutParams(-1, this.p(30));
-        linearLayout_LayoutParams9.topMargin = this.p(8);
-        this.iconPage.addView((View)this.dockLabelRow, (ViewGroup.LayoutParams)linearLayout_LayoutParams9);
+        this.dockLabelRow.setPadding(this.p(18), this.p(13), this.p(18), this.p(13));
+        this.dockLabelRow.setBackground(this.makeSettingCardBg());
+        final LinearLayout labelLeft = new LinearLayout((Context)this);
+        labelLeft.setOrientation(1);
+        final TextView labelTitle = this.tv(14.0f, 0xFFFFFFFF, true);
+        labelTitle.setText((CharSequence)"\u663e\u793a\u5e94\u7528\u540d\u79f0");
+        labelTitle.setTextColor(this.makeSettingTextColor(0xFFFFFFFF, 0xFFFFFFFF));
+        labelLeft.addView((View)labelTitle, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-1, -2));
+        final TextView labelDesc = this.tv(10.5f, 0x99FFFFFF, false);
+        labelDesc.setText((CharSequence)"\u5728 Dock \u56fe\u6807\u4e0b\u65b9\u663e\u793a\u6587\u5b57");
+        labelDesc.setTextColor(this.makeSettingTextColor(0x99FFFFFF, 0xC9FFFFFF));
+        final LinearLayout.LayoutParams labelDescLp = new LinearLayout.LayoutParams(-1, -2);
+        labelDescLp.topMargin = this.p(3);
+        labelLeft.addView((View)labelDesc, (ViewGroup.LayoutParams)labelDescLp);
+        this.dockLabelRow.addView((View)labelLeft, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(0, -2, 1.0f));
+        final View dockSwitch = this.buildSwitchView(this.dockLabelsEnabled());
+        this.dockLabelSwitch = dockSwitch;
+        this.dockLabelRow.addView((View)dockSwitch, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(this.p(42), this.p(22)));
+        final LinearLayout.LayoutParams iconCardLp2 = new LinearLayout.LayoutParams(settingCardWidth, -2);
+        iconCardLp2.topMargin = this.p(12);
+        iconCards.addView((View)this.dockLabelRow, (ViewGroup.LayoutParams)iconCardLp2);
+        this.iconPage.addView((View)iconCards, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-1, -2));
+        final LinearLayout.LayoutParams iconHintLp = new LinearLayout.LayoutParams(-1, -2);
+        iconHintLp.topMargin = this.p(14);
+        this.iconPage.addView((View)this.pageHint("\u4e0a\u4e0b\u952e\u9009\u62e9\u9879\u76ee\uff0c\u5de6\u53f3\u952e\u8c03\u6574 / \u5207\u6362\uff0cOK \u786e\u8ba4"), (ViewGroup.LayoutParams)iconHintLp);
         frameLayout.addView((View)this.iconPage, (ViewGroup.LayoutParams)new FrameLayout.LayoutParams(-1, -1));
+        // 锁屏设置页
+        (this.lockPage = new LinearLayout((Context)this)).setOrientation(1);
+        this.lockSettingRows.clear();
+        final String[] lockRowTexts = { "\u542f\u7528\u5bc6\u7801\u9501\u5c4f", "\u4fee\u6539 6 \u4f4d\u5bc6\u7801", "\u4fee\u6539\u5e94\u6025\u89e3\u9501\u7801" };
+        final String[] lockRowDesc = { "\u5f00\u673a\u540e\u9700\u8981\u8f93\u5165\u5bc6\u7801\u624d\u80fd\u8fdb\u5165\u684c\u9762", "\u8bbe\u7f6e\u7528\u4e8e\u89e3\u9501\u684c\u9762\u7684 6 \u4f4d\u6570\u5b57\u5bc6\u7801", "\u5fd8\u8bb0\u5bc6\u7801\u65f6\u53ef\u7528\u6b64\u7801\u89e3\u9501" };
+        final LinearLayout lockCards = new LinearLayout((Context)this);
+        lockCards.setOrientation(1);
+        for (int li = 0; li < lockRowTexts.length; ++li) {
+            final LinearLayout row = new LinearLayout((Context)this);
+            row.setOrientation(0);
+            row.setGravity(16);
+            row.setPadding(this.p(18), this.p(13), this.p(18), this.p(13));
+            row.setBackground(this.makeSettingCardBg());
+            final LinearLayout rowLeft = new LinearLayout((Context)this);
+            rowLeft.setOrientation(1);
+            final TextView label = this.tv(14.0f, 0xFFFFFFFF, true);
+            label.setText((CharSequence)lockRowTexts[li]);
+            label.setTextColor(this.makeSettingTextColor(0xFFFFFFFF, 0xFFFFFFFF));
+            rowLeft.addView((View)label, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-1, -2));
+            final TextView desc = this.tv(10.5f, 0x99FFFFFF, false);
+            desc.setText((CharSequence)lockRowDesc[li]);
+            desc.setTextColor(this.makeSettingTextColor(0x99FFFFFF, 0xC9FFFFFF));
+            final LinearLayout.LayoutParams descLp = new LinearLayout.LayoutParams(-1, -2);
+            descLp.topMargin = this.p(3);
+            rowLeft.addView((View)desc, (ViewGroup.LayoutParams)descLp);
+            row.addView((View)rowLeft, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(0, -2, 1.0f));
+            final View value;
+            if (li == 0) {
+                value = this.buildSwitchView(this.lockEnabled());
+                row.addView((View)value, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(this.p(42), this.p(22)));
+            }
+            else {
+                final TextView valueText = this.tv(11.5f, 0xFFFFFFFF, true);
+                valueText.setTextColor(this.makeSettingTextColor(0xCCFFFFFF, 0xFFFFFFFF));
+                value = valueText;
+                row.addView((View)value, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-2, -2));
+            }
+            final LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(settingCardWidth, -2);
+            rowLp.topMargin = this.p(12);
+            lockCards.addView((View)row, (ViewGroup.LayoutParams)rowLp);
+            this.lockSettingRows.add((View)row);
+        }
+        this.lockPage.addView((View)lockCards, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-1, -2));
+        final LinearLayout.LayoutParams lockHintLp = new LinearLayout.LayoutParams(-1, -2);
+        lockHintLp.topMargin = this.p(14);
+        this.lockPage.addView((View)this.pageHint("\u4e0a\u4e0b\u952e\u9009\u62e9\uff0cOK \u786e\u8ba4 / \u8fdb\u5165\uff0c\u5de6\u53f3\u952e\u56de\u6807\u7b7e\u680f"), (ViewGroup.LayoutParams)lockHintLp);
+        frameLayout.addView((View)this.lockPage, (ViewGroup.LayoutParams)new FrameLayout.LayoutParams(-1, -1));
         this.wpOverlay.addView((View)linearLayout4, (ViewGroup.LayoutParams)new FrameLayout.LayoutParams(-1, -1));
         contentView.addView((View)this.wpOverlay, (ViewGroup.LayoutParams)new FrameLayout.LayoutParams(-1, -1));
-        (this.allAppsOverlay = new FrameLayout((Context)this)).setBackgroundColor(-234881024);
+        (this.allAppsOverlay = new FrameLayout((Context)this)).setBackgroundColor(0xFFEDEEF0);
+        this.allAppsOverlay.setClipChildren(false);
         this.allAppsOverlay.setVisibility(8);
         final LinearLayout linearLayout6 = new LinearLayout((Context)this);
         linearLayout6.setOrientation(1);
+        linearLayout6.setClipChildren(false);
         linearLayout6.setPadding(this.p(48), this.p(28), this.p(48), this.p(20));
-        final TextView tv9 = this.tv(24.0f, -1, true);
+        final TextView tv9 = this.tv(24.0f, 0xFF1E242B, true);
         tv9.setText((CharSequence)"\u6240\u6709\u5e94\u7528");
         linearLayout6.addView((View)tv9, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-1, -2));
-        this.allAppsHint = this.tv(10.5f, -1711276033, false);
+        this.allAppsHint = this.tv(10.5f, 0x99374048, false);
         final LinearLayout.LayoutParams linearLayout_LayoutParams10 = new LinearLayout.LayoutParams(-1, -2);
         linearLayout_LayoutParams10.topMargin = this.p(4);
         linearLayout6.addView((View)this.allAppsHint, (ViewGroup.LayoutParams)linearLayout_LayoutParams10);
         (this.allAppsScroll = new ScrollView((Context)this)).setVerticalScrollBarEnabled(false);
+        this.allAppsScroll.setClipChildren(false);
+        this.allAppsScroll.setClipToPadding(false);
         (this.allAppsGrid = new LinearLayout((Context)this)).setOrientation(1);
-        this.allAppsGrid.setPadding(0, this.p(12), 0, 0);
+        this.allAppsGrid.setClipChildren(false);
+        // 顶部留足空间，焦点放大时卡片上边框不会被裁掉
+        this.allAppsGrid.setPadding(0, this.p(30), this.p(18), this.p(22));
         this.allAppsScroll.addView((View)this.allAppsGrid);
         final LinearLayout.LayoutParams linearLayout_LayoutParams11 = new LinearLayout.LayoutParams(-1, 0, 1.0f);
         linearLayout_LayoutParams11.topMargin = this.p(8);
         linearLayout6.addView((View)this.allAppsScroll, (ViewGroup.LayoutParams)linearLayout_LayoutParams11);
         this.allAppsOverlay.addView((View)linearLayout6, (ViewGroup.LayoutParams)new FrameLayout.LayoutParams(-1, -1));
         contentView.addView((View)this.allAppsOverlay, (ViewGroup.LayoutParams)new FrameLayout.LayoutParams(-1, -1));
+        this.buildLockOverlay(contentView);
         this.setContentView((View)contentView);
     }
-    
+
+    // ===== 密码锁屏界面 =====
+    private void buildLockOverlay(final FrameLayout contentView) {
+        this.lockOverlay = new FrameLayout((Context)this);
+        this.lockOverlay.setBackgroundColor(-16777216);
+        this.lockOverlay.setVisibility(8);
+        final LinearLayout root = new LinearLayout((Context)this);
+        root.setOrientation(1);
+        root.setGravity(17);
+        this.lockOverlay.addView((View)root, (ViewGroup.LayoutParams)new FrameLayout.LayoutParams(-1, -1));
+
+        this.lockTitleView = this.tv(24.0f, -1, true);
+        this.lockTitleView.setGravity(17);
+        root.addView((View)this.lockTitleView, (ViewGroup.LayoutParams)new LinearLayout.LayoutParams(-1, -2));
+
+        this.lockHintView = this.tv(12.0f, -1711276033, false);
+        this.lockHintView.setGravity(17);
+        final LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(-1, -2);
+        hintLp.topMargin = this.p(10);
+        root.addView((View)this.lockHintView, (ViewGroup.LayoutParams)hintLp);
+
+        this.lockDotsView = this.tv(30.0f, -1, true);
+        this.lockDotsView.setGravity(17);
+        final LinearLayout.LayoutParams dotsLp = new LinearLayout.LayoutParams(-1, -2);
+        dotsLp.topMargin = this.p(28);
+        dotsLp.bottomMargin = this.p(28);
+        root.addView((View)this.lockDotsView, (ViewGroup.LayoutParams)dotsLp);
+
+        // 数字键盘：1-9 + 删除 + 0 + 确认（3x4 布局）
+        final int keySize = this.p(72);
+        final String[] keys = { "1", "2", "3", "4", "5", "6", "7", "8", "9", "\u5220\u9664", "0", "\u786e\u8ba4" };
+        this.lockKeyViews.clear();
+        this.lockKeyLabels.clear();
+        LinearLayout keyRow = null;
+        for (int i = 0; i < keys.length; ++i) {
+            if (i % 3 == 0) {
+                keyRow = new LinearLayout((Context)this);
+                keyRow.setOrientation(0);
+                keyRow.setGravity(17);
+                final LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(-2, -2);
+                if (i > 0) {
+                    rowLp.topMargin = this.p(10);
+                }
+                root.addView((View)keyRow, (ViewGroup.LayoutParams)rowLp);
+            }
+            final FrameLayout key = new FrameLayout((Context)this);
+            key.setBackground(this.makeLockKeyBg());
+            key.setFocusable(true);
+            final TextView label = this.tv(20.0f, -1, true);
+            label.setText((CharSequence)keys[i]);
+            label.setGravity(17);
+            key.addView((View)label, (ViewGroup.LayoutParams)new FrameLayout.LayoutParams(-1, -1));
+            final LinearLayout.LayoutParams keyLp = new LinearLayout.LayoutParams(keySize, this.p(56));
+            keyLp.leftMargin = this.p(6);
+            keyLp.rightMargin = this.p(6);
+            keyRow.addView((View)key, (ViewGroup.LayoutParams)keyLp);
+            this.lockKeyViews.add(key);
+            this.lockKeyLabels.add(label);
+        }
+        contentView.addView((View)this.lockOverlay, (ViewGroup.LayoutParams)new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    private void showLock(final int mode) {
+        this.showLock(mode, true);
+    }
+
+    private void showLock(final int mode, final boolean resetFirst) {
+        this.lockMode = mode;
+        this.lockInput.setLength(0);
+        if (resetFirst) {
+            this.lockFirstInput = null;
+        }
+        this.lockKeyIndex = 0;
+        String title;
+        String hint;
+        if (mode == 0) {
+            title = "\u8bf7\u8f93\u5165\u89e3\u9501\u5bc6\u7801";
+            hint = "6 \u4f4d\u7eaf\u6570\u5b57\uff0c\u8f93\u6ee1\u81ea\u52a8\u786e\u8ba4";
+        }
+        else if (mode == 1 || mode == 2) {
+            title = mode == 1 ? "\u8bbe\u7f6e\u65b0\u5bc6\u7801" : "\u518d\u6b21\u8f93\u5165\u65b0\u5bc6\u7801";
+            hint = "6 \u4f4d\u7eaf\u6570\u5b57\uff0c\u8f93\u6ee1\u81ea\u52a8\u786e\u8ba4";
+        }
+        else {
+            title = mode == 3 ? "\u8bbe\u7f6e\u5e94\u6025\u89e3\u9501\u7801" : "\u518d\u6b21\u8f93\u5165\u5e94\u6025\u7801";
+            hint = "\u5fd8\u8bb0\u4e3b\u5bc6\u7801\u65f6\u53ef\u7528\u6b64\u7801\u89e3\u9501";
+        }
+        this.lockTitleView.setText((CharSequence)title);
+        this.lockHintView.setText((CharSequence)hint);
+        this.refreshLockDots();
+        this.refreshLockKeys();
+        this.lockOverlay.setVisibility(0);
+    }
+
+    private void hideLock() {
+        this.lockOverlay.setVisibility(8);
+    }
+
+    private void onLockSettingOK() {
+        if (this.lockSettingRow == 0) {
+            if (!this.lockEnabled() && this.lockPassword().length() == 0) {
+                Toast.makeText((Context)this, (CharSequence)"\u8bf7\u5148\u8bbe\u7f6e 6 \u4f4d\u5bc6\u7801", 0).show();
+                return;
+            }
+            this.setLockEnabled(!this.lockEnabled());
+            this.refreshLockRow();
+        }
+        else if (this.lockSettingRow == 1) {
+            this.showLock(1);
+        }
+        else if (this.lockSettingRow == 2) {
+            this.showLock(3);
+        }
+    }
+
+    // 刷新锁屏设置页三行的显示值与焦点
+    private void refreshLockRow() {
+        if (this.lockSettingRows.size() < 3) {
+            return;
+        }
+        final boolean enabled = this.lockEnabled();
+        this.updateSwitchView((View)((LinearLayout)this.lockSettingRows.get(0)).getChildAt(1), enabled);
+        ((TextView)((LinearLayout)this.lockSettingRows.get(1)).getChildAt(1)).setText((CharSequence)(this.lockPassword().length() > 0 ? "\u5df2\u8bbe\u7f6e" : "\u672a\u8bbe\u7f6e"));
+        ((TextView)((LinearLayout)this.lockSettingRows.get(2)).getChildAt(1)).setText((CharSequence)(this.lockBackupCode().length() > 0 ? "\u5df2\u8bbe\u7f6e" : "\u672a\u8bbe\u7f6e"));
+        final boolean focused = this.settingsZone == 1 && this.settingsTab == 3;
+        for (int i = 0; i < this.lockSettingRows.size(); ++i) {
+            this.lockSettingRows.get(i).setSelected(focused && i == this.lockSettingRow);
+        }
+    }
+
+    private boolean isLockShowing() {
+        return this.lockOverlay != null && this.lockOverlay.getVisibility() == 0;
+    }
+
+    private void refreshLockDots() {
+        final StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 6; ++i) {
+            sb.append(i < this.lockInput.length() ? "\u25cf" : "\u25cb");
+            if (i < 5) {
+                sb.append(' ');
+            }
+        }
+        this.lockDotsView.setText((CharSequence)sb.toString());
+    }
+
+    private void refreshLockKeys() {
+        for (int i = 0; i < this.lockKeyViews.size(); ++i) {
+            final boolean active = i == this.lockKeyIndex;
+            this.lockKeyViews.get(i).setActivated(active);
+            if (i < this.lockKeyLabels.size()) {
+                // 选中键用白字，其余用浅灰字，进一步突出当前焦点
+                this.lockKeyLabels.get(i).setTextColor(active ? 0xFFFFFFFF : 0xFFBFC7D0);
+            }
+        }
+    }
+
+    // 锁屏键盘按键分发，返回 true 表示已消费
+    private boolean onLockKeyDown(final int keyCode) {
+        final int n = this.lockKeyViews.size();
+        if (keyCode == 4 || keyCode == 111) {
+            // 返回键：解锁时不允许退出（防止绕过锁屏），设置模式则取消
+            if (this.lockMode != 0) {
+                this.hideLock();
+                if (this.settingsZone == 1) {
+                    this.refreshLockRow();
+                }
+            }
+            return true;
+        }
+        final int col = this.lockKeyIndex % 3;
+        if (keyCode == 19) {
+            if (this.lockKeyIndex >= 3) {
+                this.lockKeyIndex -= 3;
+            }
+        }
+        else if (keyCode == 20) {
+            if (this.lockKeyIndex + 3 < n) {
+                this.lockKeyIndex += 3;
+            }
+        }
+        else if (keyCode == 21) {
+            if (col > 0) {
+                --this.lockKeyIndex;
+            }
+        }
+        else if (keyCode == 22) {
+            if (col < 2 && this.lockKeyIndex + 1 < n) {
+                ++this.lockKeyIndex;
+            }
+        }
+        else if (keyCode == 23 || keyCode == 66) {
+            this.onLockKeyOK();
+            return true;
+        }
+        else {
+            return true;
+        }
+        this.refreshLockKeys();
+        return true;
+    }
+
+    private void onLockKeyOK() {
+        final int idx = this.lockKeyIndex;
+        if (idx == 9) {
+            // 删除
+            if (this.lockInput.length() > 0) {
+                this.lockInput.setLength(this.lockInput.length() - 1);
+            }
+        }
+        else if (idx == 11) {
+            // 确认
+            this.submitLockInput();
+            return;
+        }
+        else {
+            // 数字键 1-9 / 0
+            if (this.lockInput.length() < 6) {
+                this.lockInput.append(idx == 10 ? "0" : String.valueOf(idx + 1));
+            }
+        }
+        this.refreshLockDots();
+        // 输满 6 位自动提交（无需再导航到确认键）
+        if (this.lockInput.length() == 6) {
+            this.submitLockInput();
+        }
+    }
+
+    private void submitLockInput() {
+        final String input = this.lockInput.toString();
+        if (input.length() != 6) {
+            Toast.makeText((Context)this, (CharSequence)"\u8bf7\u8f93\u5165 6 \u4f4d\u5bc6\u7801", 0).show();
+            return;
+        }
+        if (this.lockMode == 0) {
+            if (input.equals(this.lockPassword()) || input.equals(this.lockBackupCode())) {
+                this.hideLock();
+            }
+            else {
+                Toast.makeText((Context)this, (CharSequence)"\u5bc6\u7801\u9519\u8bef\uff0c\u8bf7\u91cd\u8bd5", 0).show();
+                this.lockInput.setLength(0);
+                this.refreshLockDots();
+            }
+            return;
+        }
+        // 设置类模式：第一次输入 -> 确认输入
+        if (this.lockMode == 1 || this.lockMode == 3) {
+            this.lockFirstInput = input;
+            this.showLock(this.lockMode + 1, false);
+            return;
+        }
+        // 确认阶段 lockMode 2(主密码) / 4(应急码)
+        if (!input.equals(this.lockFirstInput)) {
+            Toast.makeText((Context)this, (CharSequence)"\u4e24\u6b21\u8f93\u5165\u4e0d\u4e00\u81f4\uff0c\u8bf7\u91cd\u8bbe", 0).show();
+            this.showLock(this.lockMode == 2 ? 1 : 3);
+            return;
+        }
+        if (this.lockMode == 2) {
+            this.saveLockPassword(input);
+            Toast.makeText((Context)this, (CharSequence)"\u5bc6\u7801\u5df2\u8bbe\u7f6e", 0).show();
+        }
+        else {
+            this.saveLockBackupCode(input);
+            Toast.makeText((Context)this, (CharSequence)"\u5e94\u6025\u7801\u5df2\u8bbe\u7f6e", 0).show();
+        }
+        this.hideLock();
+        if (this.settingsZone == 1) {
+            this.refreshLockRow();
+        }
+    }
+
     private void buildSourceColumn() {
         final TextView tv = this.tv(10.0f, -1, false);
         tv.setText((CharSequence)"\u4fe1\u53f7\u6e90");
@@ -1138,6 +1661,9 @@ public class MainActivity extends Activity
                 this.appCfgIndex = 0;
             }
             this.refreshAppCfgSel();
+        }
+        else if (settingsTab == 3) {
+            this.refreshLockRow();
         }
         else {
             this.refreshDockRow();
@@ -1487,6 +2013,30 @@ public class MainActivity extends Activity
                         if (appCfgList != null) {
                             buildAppCfgList();
                         }
+                        // "全部应用"覆盖层正在显示时同步重建网格，卸载/安装后图标即时消失/出现
+                        if (allAppsOverlay.getVisibility() == 0) {
+                            if (allApps.isEmpty()) {
+                                closeAllApps();
+                            }
+                            else {
+                                int focusIndex = 0;
+                                for (int k = 0; k < drawerItems.size(); ++k) {
+                                    if (drawerItems.get(k).cell.isFocused()) {
+                                        focusIndex = k;
+                                        break;
+                                    }
+                                }
+                                drawerUninstallItem = null;
+                                drawerCell = null;
+                                android.util.Log.d("QingLauncher", "rebuild all-apps grid after package change, count=" + allApps.size());
+                                buildAllAppsGrid();
+                                allAppsHint.setText((CharSequence)("\u5171 " + allApps.size() + " \u4e2a\u5e94\u7528    \u957f\u6309 OK \u5378\u8f7d    \u8fd4\u56de \u5173\u95ed"));
+                                final int target = Math.min(focusIndex, drawerItems.size() - 1);
+                                if (target >= 0) {
+                                    drawerItems.get(target).cell.requestFocus();
+                                }
+                            }
+                        }
                     }
                 });
             }
@@ -1662,7 +2212,107 @@ public class MainActivity extends Activity
         stateListDrawable.addState(new int[0], (Drawable)new ColorDrawable(0));
         return (Drawable)stateListDrawable;
     }
-    
+
+    // ===== 玻璃质感卡片背景 =====
+    // 直角竖条：半透明白磨砂底 + 顶部高光斜面 + 细亮边 + 轻微外发光
+    private final Paint glassBasePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint glassSheenPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint glassEdgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint glassGlowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint glassShadowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    private class GlassCardDrawable extends Drawable
+    {
+        private final boolean focused;
+        private final RectF box = new RectF();
+
+        GlassCardDrawable(final boolean focused) {
+            this.focused = focused;
+            MainActivity.this.glassEdgePaint.setStyle(Paint.Style.STROKE);
+        }
+
+        @Override
+        protected void onBoundsChange(final Rect bounds) {
+            // 卡片本体与控件边界留出安全边距：
+            // 焦点卡片会放大到 1.05 倍，若贴着控件边缘绘制，放大后就会溢出控件边界，
+            // 第一行/第一列卡片最外圈的边框会被裁掉（向上约 4dp、向左约 2dp）
+            final float insetLeft = MainActivity.this.p(7);
+            final float insetRight = MainActivity.this.p(7);
+            final float insetTop = MainActivity.this.p(6);
+            final float insetBottom = MainActivity.this.p(16);
+            this.box.set(bounds.left + insetLeft, bounds.top + insetTop,
+                    bounds.right - insetRight, bounds.bottom - insetBottom);
+        }
+
+        @Override
+        public void draw(final Canvas canvas) {
+            if (this.box.isEmpty()) {
+                return;
+            }
+            // 投影：多层向右下偏移堆叠，浓度靠近卡片处最重，向外快速衰减
+            // 偏移量控制在卡片内缩留出的空间内，避免投影溢出控件被裁
+            final int layers = 5;
+            for (int i = layers; i >= 1; --i) {
+                final float dx = i * MainActivity.this.p(1) * 1.2f;
+                final float dy = i * MainActivity.this.p(1) * 1.2f;
+                final int alpha = (this.focused ? 34 : 26) / i;
+                MainActivity.this.glassShadowPaint.setColor(Color.argb(alpha, 22, 28, 40));
+                final RectF shadowRect = new RectF(this.box.left + dx * 0.4f, this.box.top + dy * 0.6f,
+                        this.box.right + dx, this.box.bottom + dy);
+                canvas.drawRect(shadowRect, MainActivity.this.glassShadowPaint);
+            }
+            // 白色磨砂玻璃底（两种状态共用）
+            MainActivity.this.glassBasePaint.setShader(new LinearGradient(0.0f, this.box.top, 0.0f, this.box.bottom,
+                    new int[] { 0xC9FFFFFF, 0xA6FFFFFF }, null, Shader.TileMode.CLAMP));
+            canvas.drawRect(this.box, MainActivity.this.glassBasePaint);
+            // 斜向高光：模拟玻璃顶面反射
+            MainActivity.this.glassSheenPaint.setShader(new LinearGradient(this.box.left, this.box.top, this.box.right, this.box.bottom,
+                    new int[] { 0x66FFFFFF, 0x00FFFFFF, 0x22FFFFFF },
+                    new float[] { 0.0f, 0.5f, 1.0f }, Shader.TileMode.CLAMP));
+            canvas.drawRect(this.box, MainActivity.this.glassSheenPaint);
+            if (this.focused) {
+                // 选中态：蓝底比卡片边框内缩一圈，外圈仍露出玻璃底与细边
+                final float inset = MainActivity.this.p(7);
+                final RectF blueRect = new RectF(this.box.left + inset, this.box.top + inset,
+                        this.box.right - inset, this.box.bottom - inset);
+                MainActivity.this.glassBasePaint.setShader(new LinearGradient(0.0f, blueRect.top, 0.0f, blueRect.bottom,
+                        new int[] { 0xFF3E7BEC, 0xFF2A5FC8 }, null, Shader.TileMode.CLAMP));
+                canvas.drawRect(blueRect, MainActivity.this.glassBasePaint);
+                // 顶部斜向高光，保留玻璃反射感
+                MainActivity.this.glassSheenPaint.setShader(new LinearGradient(blueRect.left, blueRect.top, blueRect.right, blueRect.bottom,
+                        new int[] { 0x3AFFFFFF, 0x00FFFFFF, 0x1AFFFFFF },
+                        new float[] { 0.0f, 0.55f, 1.0f }, Shader.TileMode.CLAMP));
+                canvas.drawRect(blueRect, MainActivity.this.glassSheenPaint);
+                // 内缩蓝块自身的细描边
+                MainActivity.this.glassEdgePaint.setStrokeWidth(Math.max(1, MainActivity.this.p(1)));
+                MainActivity.this.glassEdgePaint.setColor(0x809FC6FF);
+                canvas.drawRect(blueRect, MainActivity.this.glassEdgePaint);
+            }
+            // 统一 1px 灰色细边
+            MainActivity.this.glassEdgePaint.setStrokeWidth(Math.max(1, MainActivity.this.p(1)));
+            MainActivity.this.glassEdgePaint.setColor(this.focused ? 0x66203040 : 0x4D6E7A8C);
+            canvas.drawRect(this.box, MainActivity.this.glassEdgePaint);
+        }
+
+        @Override
+        public void setAlpha(final int alpha) {}
+
+        @Override
+        public void setColorFilter(final ColorFilter colorFilter) {}
+
+        @Override
+        public int getOpacity() {
+            return android.graphics.PixelFormat.TRANSLUCENT;
+        }
+    }
+
+    private Drawable makeGlassCardBg() {
+        final StateListDrawable stateListDrawable = new StateListDrawable();
+        stateListDrawable.addState(new int[] { 16842908 }, (Drawable)new GlassCardDrawable(true));
+        stateListDrawable.addState(new int[0], (Drawable)new GlassCardDrawable(false));
+        return (Drawable)stateListDrawable;
+    }
+
     private Drawable makeDockCardBg() {
         final StateListDrawable stateListDrawable = new StateListDrawable();
         stateListDrawable.addState(new int[] { 16842908 }, (Drawable)new InsetDrawable((Drawable)new ColorDrawable(-13734952), this.p(2), this.p(2), this.p(4), this.p(2)));
@@ -1693,6 +2343,46 @@ public class MainActivity extends Activity
         stateListDrawable.addState(new int[] { 16842913 }, (Drawable)new InsetDrawable((Drawable)new ColorDrawable(n), this.p(2), this.p(2), this.p(2), this.p(2)));
         stateListDrawable.addState(new int[0], (Drawable)new ColorDrawable(0));
         return (Drawable)stateListDrawable;
+    }
+    
+    // 锁屏数字键专用背景：选中的键有明显高亮（响应 state_activated）
+    private Drawable makeLockKeyBg() {
+        final float radius = (float)this.p(10);
+        final GradientDrawable active = new GradientDrawable();
+        active.setShape(GradientDrawable.RECTANGLE);
+        active.setCornerRadius(radius);
+        active.setColor(0xFF2979FF);
+        final GradientDrawable pressed = new GradientDrawable();
+        pressed.setShape(GradientDrawable.RECTANGLE);
+        pressed.setCornerRadius(radius);
+        pressed.setColor(0xFF1E64D8);
+        final GradientDrawable normal = new GradientDrawable();
+        normal.setShape(GradientDrawable.RECTANGLE);
+        normal.setCornerRadius(radius);
+        normal.setColor(0xFF333333);
+        final StateListDrawable d = new StateListDrawable();
+        d.addState(new int[] { android.R.attr.state_pressed }, (Drawable)pressed);
+        d.addState(new int[] { android.R.attr.state_activated }, (Drawable)active);
+        d.addState(new int[0], (Drawable)normal);
+        return (Drawable)d;
+    }
+    
+    // 锁屏设置行背景：选中行亮蓝高亮，未选中透明（响应 state_activated）
+    private Drawable makeLockRowBg() {
+        final float radius = (float)this.p(8);
+        final GradientDrawable active = new GradientDrawable();
+        active.setShape(GradientDrawable.RECTANGLE);
+        active.setCornerRadius(radius);
+        active.setColor(0xFF2979FF);
+        final GradientDrawable pressed = new GradientDrawable();
+        pressed.setShape(GradientDrawable.RECTANGLE);
+        pressed.setCornerRadius(radius);
+        pressed.setColor(0xFF1E64D8);
+        final StateListDrawable d = new StateListDrawable();
+        d.addState(new int[] { android.R.attr.state_pressed }, (Drawable)pressed);
+        d.addState(new int[] { android.R.attr.state_activated }, (Drawable)active);
+        d.addState(new int[0], (Drawable)new ColorDrawable(0));
+        return (Drawable)d;
     }
     
     private Drawable makeSourceIcon(final String anObject) {
@@ -1762,34 +2452,144 @@ public class MainActivity extends Activity
     }
     
     private Drawable makeTabBg(final boolean b, final boolean b2) {
+        // b：焦点在标签栏；b2：该标签是当前页
+        // 当前页恒为蓝底（焦点移到内容区时也能看出所在页），焦点在标签栏时边框更亮
         final GradientDrawable gradientDrawable = new GradientDrawable();
-        gradientDrawable.setCornerRadius(0.0f);
+        gradientDrawable.setCornerRadius(this.p(5));
         final int max = Math.max(1, (int)this.dp);
-        int n;
         if (b2) {
-            n = -1;
+            gradientDrawable.setColor(0xFF2E7CD8);
+            gradientDrawable.setStroke(max, b ? -1 : 0x66FFFFFF);
         }
         else {
-            n = 872415231;
-        }
-        gradientDrawable.setStroke(max, n);
-        if (b) {
-            gradientDrawable.setColor(-13734952);
-        }
-        else if (b2) {
-            gradientDrawable.setColor(872415231);
-        }
-        else {
-            gradientDrawable.setColor(452984831);
+            gradientDrawable.setColor(0x1AFFFFFF);
+            gradientDrawable.setStroke(max, 0x33FFFFFF);
         }
         return (Drawable)gradientDrawable;
     }
     
+    // ===== 桌面设置页：玻璃卡片样式 =====
+    // 未选中：磨砂玻璃卡片（白 10% 底 + 白 20% 细边 + 圆角）
+    // 选中  ：蓝色实底（与 Dock 栏选中的 #2E6BD8 同一色系），不再用高亮边框
+    private Drawable makeSettingCardBg() {
+        final GradientDrawable normal = new GradientDrawable();
+        normal.setShape(GradientDrawable.RECTANGLE);
+        normal.setCornerRadius(this.p(11));
+        normal.setColor(0x1AFFFFFF);
+        normal.setStroke(Math.max(1, (int)this.dp), 0x33FFFFFF);
+        final GradientDrawable active = new GradientDrawable();
+        active.setShape(GradientDrawable.RECTANGLE);
+        active.setCornerRadius(this.p(11));
+        active.setColor(0xFF2E6BD8);
+        active.setStroke(Math.max(1, (int)this.dp), 0x66FFFFFF);
+        final StateListDrawable d = new StateListDrawable();
+        d.addState(new int[] { android.R.attr.state_selected }, (Drawable)active);
+        d.addState(new int[0], (Drawable)normal);
+        return (Drawable)d;
+    }
+
+    // 设置项文字颜色随选中态切换（选中=白字，未选中=浅灰白字）
+    private ColorStateList makeSettingTextColor(final int normal, final int selected) {
+        return new ColorStateList(new int[][] {
+            new int[] { android.R.attr.state_selected },
+            new int[] { }
+        }, new int[] { selected, normal });
+    }
+
+    // 设置项右侧数值胶囊（步进器底板）
+    private Drawable makeValueChipBg() {
+        final GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.RECTANGLE);
+        g.setColor(0x38000000);
+        g.setCornerRadius(this.p(14));
+        g.setStroke(Math.max(1, (int)this.dp), 0x4DFFFFFF);
+        return (Drawable)g;
+    }
+
+    // 开关控件：轨道 + 白色滑块（滑块用子视图实现，位置准确）
+    private Drawable makeSwitchTrackBg(final boolean on) {
+        final GradientDrawable track = new GradientDrawable();
+        track.setShape(GradientDrawable.RECTANGLE);
+        track.setCornerRadius(this.p(11));
+        track.setColor(on ? 0xFF4C8DFF : 0x33FFFFFF);
+        track.setStroke(Math.max(1, (int)this.dp), 0x4DFFFFFF);
+        return (Drawable)track;
+    }
+
+    private Drawable makeSwitchKnobBg() {
+        final GradientDrawable knob = new GradientDrawable();
+        knob.setShape(GradientDrawable.OVAL);
+        knob.setColor(0xFFFFFFFF);
+        return (Drawable)knob;
+    }
+
+    private FrameLayout.LayoutParams switchKnobLp(final boolean on) {
+        final FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(this.p(16), this.p(16));
+        // on：滑块靠右；off：滑块靠左
+        lp.gravity = on ? (5 | 16) : (3 | 16);
+        if (on) {
+            lp.rightMargin = this.p(3);
+        }
+        else {
+            lp.leftMargin = this.p(3);
+        }
+        return lp;
+    }
+
+    private View buildSwitchView(final boolean on) {
+        final FrameLayout track = new FrameLayout((Context)this);
+        track.setBackground(this.makeSwitchTrackBg(on));
+        final View knob = new View((Context)this);
+        knob.setBackground(this.makeSwitchKnobBg());
+        ((ViewGroup)track).addView((View)knob, (ViewGroup.LayoutParams)this.switchKnobLp(on));
+        return (View)track;
+    }
+
+    private void updateSwitchView(final View track, final boolean on) {
+        if (track == null) {
+            return;
+        }
+        track.setBackground(this.makeSwitchTrackBg(on));
+        ((ViewGroup)track).removeAllViews();
+        final View knob = new View((Context)this);
+        knob.setBackground(this.makeSwitchKnobBg());
+        ((ViewGroup)track).addView((View)knob, (ViewGroup.LayoutParams)this.switchKnobLp(on));
+    }
+
+    // 次要按钮（清除动态壁纸缓存）
+    private Drawable makeGhostBtnBg() {
+        final GradientDrawable normal = new GradientDrawable();
+        normal.setShape(GradientDrawable.RECTANGLE);
+        normal.setCornerRadius(this.p(8));
+        normal.setColor(0x1AFFFFFF);
+        normal.setStroke(Math.max(1, (int)this.dp), 0x42FFFFFF);
+        final GradientDrawable active = new GradientDrawable();
+        active.setShape(GradientDrawable.RECTANGLE);
+        active.setCornerRadius(this.p(8));
+        active.setColor(0x33FFFFFF);
+        active.setStroke(Math.max(1, (int)this.dp), 0x99FFFFFF);
+        final StateListDrawable d = new StateListDrawable();
+        d.addState(new int[] { android.R.attr.state_selected }, (Drawable)active);
+        d.addState(new int[0], (Drawable)normal);
+        return (Drawable)d;
+    }
+
+    // 壁纸缩略图卡片：玻璃底 + 细边，选中时 2px 蓝边
     private Drawable makeThumbBg() {
-        final StateListDrawable stateListDrawable = new StateListDrawable();
-        stateListDrawable.addState(new int[] { 16842913 }, this.makeBorder(-1));
-        stateListDrawable.addState(new int[0], (Drawable)new ColorDrawable(0));
-        return (Drawable)stateListDrawable;
+        final GradientDrawable normal = new GradientDrawable();
+        normal.setShape(GradientDrawable.RECTANGLE);
+        normal.setCornerRadius(this.p(9));
+        normal.setColor(0x14FFFFFF);
+        normal.setStroke(Math.max(1, (int)this.dp), 0x33FFFFFF);
+        final GradientDrawable active = new GradientDrawable();
+        active.setShape(GradientDrawable.RECTANGLE);
+        active.setCornerRadius(this.p(9));
+        active.setColor(0x1AFFFFFF);
+        active.setStroke(Math.max(1, (int)this.p(2)), 0xFF2E6BD8);
+        final StateListDrawable d = new StateListDrawable();
+        d.addState(new int[] { android.R.attr.state_selected }, (Drawable)active);
+        d.addState(new int[0], (Drawable)normal);
+        return (Drawable)d;
     }
     
     private Drawable makeUninstallBg() {
@@ -1983,6 +2783,9 @@ public class MainActivity extends Activity
                             this.handler.postDelayed(this.okLongPress, 550L);
                         }
                     }
+                    else if (settingsTab2 == 3) {
+                        this.onLockSettingOK();
+                    }
                     else if (this.iconSettingRow == 0) {
                         this.setDockIconDp(64);
                         this.refreshDockRow();
@@ -2007,7 +2810,7 @@ public class MainActivity extends Activity
                             this.scrollWpIntoView();
                         }
                     }
-                    else if (settingsTab3 == 1) {
+                    else if (settingsTab3 == 1 || settingsTab3 == 3) {
                         this.backToTabBar();
                     }
                     else if (this.iconSettingRow == 0) {
@@ -2031,7 +2834,7 @@ public class MainActivity extends Activity
                             this.scrollWpIntoView();
                         }
                     }
-                    else if (settingsTab4 == 1) {
+                    else if (settingsTab4 == 1 || settingsTab4 == 3) {
                         this.backToTabBar();
                     }
                     else if (this.iconSettingRow == 0) {
@@ -2061,6 +2864,12 @@ public class MainActivity extends Activity
                             this.refreshDockRow();
                         }
                     }
+                    else if (this.settingsTab == 3) {
+                        if (this.lockSettingRow < this.lockSettingRows.size() - 1) {
+                            ++this.lockSettingRow;
+                            this.refreshLockRow();
+                        }
+                    }
                     return true;
                 }
                 case 19: {
@@ -2083,6 +2892,13 @@ public class MainActivity extends Activity
                             if (iconSettingRow2 > 0) {
                                 this.iconSettingRow = iconSettingRow2 - 1;
                                 this.refreshDockRow();
+                                return true;
+                            }
+                        }
+                        if (settingsTab6 == 3) {
+                            if (this.lockSettingRow > 0) {
+                                --this.lockSettingRow;
+                                this.refreshLockRow();
                                 return true;
                             }
                         }
@@ -2158,6 +2974,8 @@ public class MainActivity extends Activity
         }
         this.appCfgIndex = 0;
         this.iconSettingRow = 0;
+        this.lockSettingRow = 0;
+        this.refreshLockRow();
         this.appSortMode = false;
         this.okLongPressFired = false;
         this.okUpConsumed = false;
@@ -2218,6 +3036,31 @@ public class MainActivity extends Activity
         return tv;
     }
     
+    // ===== 密码锁屏数据层（SharedPreferences: launcher）=====
+    private boolean lockEnabled() {
+        return this.getSharedPreferences("launcher", 0).getBoolean("lock_enabled", false);
+    }
+
+    private void setLockEnabled(final boolean enabled) {
+        this.getSharedPreferences("launcher", 0).edit().putBoolean("lock_enabled", enabled).commit();
+    }
+
+    private String lockPassword() {
+        return this.getSharedPreferences("launcher", 0).getString("lock_password", "");
+    }
+
+    private String lockBackupCode() {
+        return this.getSharedPreferences("launcher", 0).getString("lock_backup", "");
+    }
+
+    private void saveLockPassword(final String password) {
+        this.getSharedPreferences("launcher", 0).edit().putString("lock_password", password).commit();
+    }
+
+    private void saveLockBackupCode(final String code) {
+        this.getSharedPreferences("launcher", 0).edit().putString("lock_backup", code).commit();
+    }
+
     private void persistAppConfig() {
         final StringBuilder sb = new StringBuilder();
         for (final AppEntry appEntry : this.allApps) {
@@ -2314,19 +3157,9 @@ public class MainActivity extends Activity
         }
         final TextView dockSizeText = this.dockSizeText;
         if (dockSizeText != null) {
-            dockSizeText.setText((CharSequence)String.valueOf(this.dockIconDp()));
+            dockSizeText.setText((CharSequence)("\u2039 " + this.dockIconDp() + " \u203a"));
         }
-        final TextView dockLabelText = this.dockLabelText;
-        if (dockLabelText != null) {
-            String text;
-            if (this.dockLabelsEnabled()) {
-                text = "\u5f00";
-            }
-            else {
-                text = "\u5173";
-            }
-            dockLabelText.setText((CharSequence)text);
-        }
+        this.updateSwitchView(this.dockLabelSwitch, this.dockLabelsEnabled());
     }
     
     private void refreshTabs() {
@@ -2560,17 +3393,7 @@ public class MainActivity extends Activity
     
     private void setDockLabelsAndRefresh(final boolean dockLabelsEnabled) {
         this.setDockLabelsEnabled(dockLabelsEnabled);
-        final TextView dockLabelText = this.dockLabelText;
-        if (dockLabelText != null) {
-            String text;
-            if (dockLabelsEnabled) {
-                text = "\u5f00";
-            }
-            else {
-                text = "\u5173";
-            }
-            dockLabelText.setText((CharSequence)text);
-        }
+        this.updateSwitchView(this.dockLabelSwitch, dockLabelsEnabled);
         if (!this.allApps.isEmpty()) {
             this.buildAppRow(this.visibleApps());
         }
@@ -2630,6 +3453,7 @@ public class MainActivity extends Activity
             visibility3 = 8;
         }
         iconPage.setVisibility(visibility3);
+        this.lockPage.setVisibility(settingsTab == 3 ? n : 8);
         this.refreshTabs();
         this.refreshWpSel();
         if (settingsTab == 1) {
@@ -2644,6 +3468,9 @@ public class MainActivity extends Activity
         }
         else if (settingsTab == 2) {
             this.refreshDockRow();
+        }
+        else if (settingsTab == 3) {
+            this.refreshLockRow();
         }
     }
     
@@ -2835,6 +3662,13 @@ public class MainActivity extends Activity
     }
     
     public boolean dispatchKeyEvent(final KeyEvent keyEvent) {
+        // 锁屏时所有按键交给锁屏界面，防止绕过
+        if (this.isLockShowing()) {
+            if (keyEvent.getAction() == 0) {
+                return this.onLockKeyDown(keyEvent.getKeyCode());
+            }
+            return true;
+        }
         if (this.ignoreNextOkUp && keyEvent.getAction() == 1) {
             final int keyCode = keyEvent.getKeyCode();
             if (keyCode == 23 || keyCode == 66) {
@@ -2843,6 +3677,10 @@ public class MainActivity extends Activity
             }
         }
         if (this.allAppsOverlay.getVisibility() == 0) {
+            // 网格内的方向键自己处理，保证按行列精确跳转、不会跳错行或跳出页面
+            if (this.handleGridFocusKey(keyEvent)) {
+                return true;
+            }
             final int keyCode2 = keyEvent.getKeyCode();
             final boolean b = keyCode2 == 23 || keyCode2 == 66;
             if (keyEvent.getAction() == 0) {
@@ -2929,6 +3767,11 @@ public class MainActivity extends Activity
         intentFilter.addAction("android.intent.action.PACKAGE_CHANGED");
         intentFilter.addDataScheme("package");
         this.registerReceiver(this.packageReceiver, intentFilter);
+        // 开机/冷启动首次进桌面：启用锁屏且有密码时锁一次（本次进程只锁一次）
+        if (!this.lockFirstShown && this.lockEnabled() && this.lockPassword().length() > 0) {
+            this.lockFirstShown = true;
+            this.showLock(0);
+        }
     }
     
     protected void onDestroy() {
@@ -2991,6 +3834,7 @@ public class MainActivity extends Activity
         private final Paint shadowPaint;
         private View shadowTarget;
         private final int[] targetLoc;
+        private int widthLimit = -1;
         
         DockLayer(final Context context) {
             super(context);
@@ -2998,6 +3842,21 @@ public class MainActivity extends Activity
             this.targetLoc = new int[2];
             this.selfLoc = new int[2];
             this.setWillNotDraw(false);
+        }
+        
+        void setWidthLimit(final int limit) {
+            this.widthLimit = limit;
+        }
+        
+        // 宽度 wrap_content，但不超过 widthLimit（屏幕宽度减边距），超出由内部横向滚动处理
+        protected void onMeasure(final int widthMeasureSpec, final int heightMeasureSpec) {
+            int spec = widthMeasureSpec;
+            if (this.widthLimit > 0) {
+                final int size = android.view.View.MeasureSpec.getSize(spec);
+                final int capped = Math.min(size, this.widthLimit);
+                spec = android.view.View.MeasureSpec.makeMeasureSpec(capped, android.view.View.MeasureSpec.AT_MOST);
+            }
+            super.onMeasure(spec, heightMeasureSpec);
         }
         
         protected void dispatchDraw(final Canvas canvas) {
